@@ -9,6 +9,8 @@ permissions:
 
 jobs:
   check:
+    # Linux only while the repo is private: macOS uses private Actions minutes 10x faster.
+    # Add macos-latest to the matrix when the repo goes public.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
