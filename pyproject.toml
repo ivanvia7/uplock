@@ -7,7 +7,9 @@ authors = [
     { name = "ivanvia7", email = "132016310+ivanvia7@users.noreply.github.com" }
 ]
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "pydantic-settings>=2.16.4",
+]
 
 [project.scripts]
 uplock = "uplock:main"
