@@ -712,6 +712,7 @@ name = "uplock"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "packaging" },
     { name = "pydantic-settings" },
     { name = "tomlkit" },
 ]
@@ -726,6 +727,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "packaging", specifier = ">=26.4" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "tomlkit", specifier = ">=0.15.3" },
 ]
