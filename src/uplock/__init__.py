@@ -1,19 +1,43 @@
 """Upgrade uv project dependencies and explain the changes."""
 
+import argparse
 import sys
+from pathlib import Path
 
+import httpx
 from pydantic import ValidationError
 
 from uplock.exit_codes import ExitCode
+from uplock.plan import plan_file
+from uplock.pypi import PyPIClient
+from uplock.report import format_bumps
 from uplock.settings import Settings
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     """Console entry point; its return value becomes the process exit code"""
+    parser = argparse.ArgumentParser(prog="uplock")
+    parser.add_argument("--dry-run", action="store_true", help="print the bumps, change nothing")
+    args = parser.parse_args(argv)
+
     try:
-        Settings()
+        settings = Settings()
     except ValidationError as error:
         sys.stderr.write(f"uplock: bad setting\n{error}\n")
         return ExitCode.USAGE_ERROR
 
+    if not args.dry_run:
+        sys.stderr.write("uplock: only --dry-run works so far\n")
+        return ExitCode.USAGE_ERROR
+
+    text = Path("pyproject.toml").read_text()
+
+    try:
+        with httpx.Client(timeout=settings.pypi_timeout_seconds) as client:
+            bumps = plan_file(text, PyPIClient(client))
+    except httpx.HTTPError as error:
+        sys.stderr.write(f"uplock: cannot reach PyPI: {error}\n")
+        return ExitCode.NETWORK_ERROR
+
+    sys.stdout.write(format_bumps(bumps) + "\n")
     return ExitCode.OK

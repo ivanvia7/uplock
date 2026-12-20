@@ -3,6 +3,7 @@
 from packaging.requirements import Requirement
 
 from uplock.pypi import VersionSource
+from uplock.pyproject import read_dependencies, read_sources
 from uplock.specifier import bump_specifier, can_bump
 
 
@@ -20,3 +21,11 @@ def plan_bumps(specifiers: list[str], sourced: set[str], source: VersionSource) 
             bumps[specifier] = bumped
 
     return bumps
+
+
+def plan_file(text: str, source: VersionSource) -> dict[str, str]:
+    """Plan the bumps for one pyproject.toml, given its text."""
+    specifiers = read_dependencies(text)
+    sourced = read_sources(text)
+
+    return plan_bumps(specifiers, sourced, source)

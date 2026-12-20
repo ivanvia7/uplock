@@ -1,4 +1,4 @@
-from uplock.plan import plan_bumps
+from uplock.plan import plan_bumps, plan_file
 
 
 class FakeSource:
@@ -20,3 +20,18 @@ def test_plan_bumps() -> None:
     ]
 
     assert plan_bumps(specifiers, {"local"}, source) == {"httpx>=0.27": "httpx>=0.28.1"}
+
+
+PROJECT = """
+[project]
+dependencies = ["httpx>=0.27", "mylib>=1"]
+
+[tool.uv.sources]
+mylib = { path = "../mylib" }
+"""
+
+
+def test_plan_file() -> None:
+    source = FakeSource({"httpx": "0.28.1"})
+
+    assert plan_file(PROJECT, source) == {"httpx>=0.27": "httpx>=0.28.1"}
