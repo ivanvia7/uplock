@@ -25,3 +25,19 @@ def read_sources(text: str) -> set[str]:
     sources = document.get("tool", {}).get("uv", {}).get("sources", {})
 
     return {canonicalize_name(name) for name in sources}
+
+
+def apply_bumps(text: str, bumps: dict[str, str]) -> str:
+    """Return the file text with each old specifier swapped for its bumped form."""
+    document = tomlkit.parse(text)
+    project = document.get("project", {})
+    arrays = [project.get("dependencies", [])]
+    arrays += project.get("optional-dependencies", {}).values()
+    arrays += document.get("dependency-groups", {}).values()
+
+    for array in arrays:
+        for index, spec in enumerate(array):
+            if isinstance(spec, str) and spec in bumps:
+                array[index] = bumps[spec]
+
+    return tomlkit.dumps(document)

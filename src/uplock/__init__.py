@@ -1,16 +1,20 @@
 """Upgrade uv project dependencies and explain the changes."""
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 import httpx
 from pydantic import ValidationError
 
+from uplock.apply import apply_and_test
+from uplock.branch import BRANCH, BranchError
 from uplock.exit_codes import ExitCode
 from uplock.plan import plan_file
 from uplock.pypi import PyPIClient
 from uplock.report import format_bumps
+from uplock.runner import SubprocessRunner
 from uplock.settings import Settings
 
 
@@ -26,10 +30,6 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"uplock: bad setting\n{error}\n")
         return ExitCode.USAGE_ERROR
 
-    if not args.dry_run:
-        sys.stderr.write("uplock: only --dry-run works so far\n")
-        return ExitCode.USAGE_ERROR
-
     text = Path("pyproject.toml").read_text()
 
     try:
@@ -40,4 +40,17 @@ def main(argv: list[str] | None = None) -> int:
         return ExitCode.NETWORK_ERROR
 
     sys.stdout.write(format_bumps(bumps) + "\n")
+    if args.dry_run or not bumps:
+        return ExitCode.OK
+
+    try:
+        passed = apply_and_test(SubprocessRunner(os.environ), Path.cwd(), bumps)
+    except BranchError as error:
+        sys.stderr.write(f"uplock: {error}\n")
+        return ExitCode.USAGE_ERROR
+
+    if not passed:
+        sys.stderr.write(f"uplock: uv lock or the tests failed on branch {BRANCH}\n")
+        return ExitCode.TESTS_FAILED
+
     return ExitCode.OK

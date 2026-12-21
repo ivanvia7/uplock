@@ -1,6 +1,6 @@
 import tomlkit
 
-from uplock.pyproject import read_dependencies
+from uplock.pyproject import apply_bumps, read_dependencies
 
 TEXT = """[project]
 dependencies = ["httpx>=0.27"]
@@ -49,3 +49,21 @@ def test_round_trip_keeps_every_byte() -> None:
 
 def test_round_trip_keeps_sources_markers_and_extras() -> None:
     assert tomlkit.dumps(tomlkit.parse(EDGE)) == EDGE
+
+
+BUMPED = """[project]
+dependencies = ["httpx>=0.28.1"]
+
+[project.optional-dependencies]
+docs = ["mkdocs>=1.6"]
+
+[dependency-groups]
+dev = ["pytest>=9.2", {include-group = "lint"}]
+lint = ["ruff"]
+"""
+
+
+def test_apply_bumps_changes_only_the_bumped_specifiers() -> None:
+    bumps = {"httpx>=0.27": "httpx>=0.28.1", "pytest>=8": "pytest>=9.2"}
+
+    assert apply_bumps(TEXT, bumps) == BUMPED
