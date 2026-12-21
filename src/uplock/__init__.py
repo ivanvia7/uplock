@@ -3,19 +3,37 @@
 import argparse
 import os
 import sys
+from enum import IntEnum
 from pathlib import Path
 
 import httpx
 from pydantic import ValidationError
 
-from uplock.apply import apply_and_test
-from uplock.branch import BRANCH, BranchError
-from uplock.exit_codes import ExitCode
-from uplock.plan import plan_file
 from uplock.pypi import PyPIClient
-from uplock.report import format_bumps
-from uplock.runner import SubprocessRunner
+from uplock.pyproject import plan_file
+from uplock.repo import BRANCH, BranchError, SubprocessRunner, apply_and_test
 from uplock.settings import Settings
+
+
+class ExitCode(IntEnum):
+    """Process exit status; scripts and CI read this number."""
+
+    OK = 0
+    TESTS_FAILED = 1
+    USAGE_ERROR = 2
+    NETWORK_ERROR = 3
+
+
+def format_bumps(bumps: dict[str, str]) -> str:
+    """One line per bump: the old specifier, an arrow, the new one."""
+    if not bumps:
+        return "Nothing to bump."
+
+    lines: list[str] = []
+    for old, new in bumps.items():
+        lines.append(f"{old} -> {new}")
+
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:

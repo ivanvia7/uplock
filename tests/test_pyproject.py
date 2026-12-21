@@ -1,6 +1,13 @@
+import pytest
 import tomlkit
 
-from uplock.pyproject import apply_bumps, read_dependencies
+from uplock.pyproject import (
+    apply_bumps,
+    plan_bumps,
+    plan_file,
+    read_dependencies,
+    read_sources,
+)
 
 TEXT = """[project]
 dependencies = ["httpx>=0.27"]
@@ -67,3 +74,52 @@ def test_apply_bumps_changes_only_the_bumped_specifiers() -> None:
     bumps = {"httpx>=0.27": "httpx>=0.28.1", "pytest>=8": "pytest>=9.2"}
 
     assert apply_bumps(TEXT, bumps) == BUMPED
+
+
+class FakeSource:
+    def __init__(self, versions: dict[str, str]) -> None:
+        self.versions = versions
+
+    def latest(self, name: str) -> str:
+        return self.versions[name]
+
+
+def test_plan_bumps() -> None:
+    source = FakeSource({"httpx": "0.28.1", "rich": "13.0", "ruff": "0.5"})
+    specifiers = [
+        "httpx>=0.27",
+        "rich>=13.0",
+        "ruff<0.4",
+        "mylib @ git+https://x/mylib",
+        "local>=1",
+    ]
+
+    assert plan_bumps(specifiers, {"local"}, source) == {"httpx>=0.27": "httpx>=0.28.1"}
+
+
+PROJECT = """
+[project]
+dependencies = ["httpx>=0.27", "mylib>=1"]
+
+[tool.uv.sources]
+mylib = { path = "../mylib" }
+"""
+
+
+def test_plan_file() -> None:
+    source = FakeSource({"httpx": "0.28.1"})
+
+    assert plan_file(PROJECT, source) == {"httpx>=0.27": "httpx>=0.28.1"}
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('[tool.uv.sources]\nhttpx = { path = "../httpx" }\n', {"httpx"}),
+        ("[tool.uv]\npackage = false\n", set()),
+        ("", set()),
+        ('[tool.uv.sources]\nMy_Lib = { git = "x" }\n', {"my-lib"}),
+    ],
+)
+def test_read_sources(text: str, expected: set[str]) -> None:
+    assert read_sources(text) == expected

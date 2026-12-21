@@ -4,9 +4,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from uplock import main
-from uplock.apply import TESTS
-from uplock.exit_codes import ExitCode
+from uplock import ExitCode, format_bumps, main
+from uplock.repo import TESTS
 
 LOCAL_ONLY = """
 [project]
@@ -98,3 +97,13 @@ def test_failed_tests_exit_1(
 
     assert main([]) == ExitCode.TESTS_FAILED
     assert "tests failed on branch uplock/upgrade" in capsys.readouterr().err
+
+
+def test_format_bumps() -> None:
+    bumps = {"httpx>=0.27": "httpx>=0.29.0", "rich>=13": "rich>=14.1.0"}
+
+    assert format_bumps(bumps) == "httpx>=0.27 -> httpx>=0.29.0\nrich>=13 -> rich>=14.1.0"
+
+
+def test_format_no_bumps() -> None:
+    assert format_bumps({}) == "Nothing to bump."
