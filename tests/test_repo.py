@@ -78,6 +78,7 @@ def test_start_branch_raises_when_git_fails(tmp_path: Path) -> None:
 SWITCH = ["git", "switch", "-c", BRANCH]
 BEFORE = '[project]\ndependencies = ["httpx>=0.27"]\n'
 AFTER = '[project]\ndependencies = ["httpx>=0.28.1"]\n'
+BUMP = {"httpx>=0.27": "httpx>=0.28.1"}
 
 
 class FakeRunner:
@@ -94,7 +95,7 @@ def test_apply_and_test_writes_locks_and_tests(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text(BEFORE)
     runner = FakeRunner()
 
-    assert apply_and_test(runner, tmp_path, {"httpx>=0.27": "httpx>=0.28.1"})
+    assert apply_and_test(runner, tmp_path, {"httpx>=0.27": "httpx>=0.28.1"}) == {}
     assert runner.commands == [SWITCH, LOCK, TESTS]
     assert (tmp_path / "pyproject.toml").read_text() == AFTER
 
@@ -103,5 +104,82 @@ def test_apply_and_test_skips_tests_when_lock_fails(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text(BEFORE)
     runner = FakeRunner(fail_on=LOCK)
 
-    assert not apply_and_test(runner, tmp_path, {"httpx>=0.27": "httpx>=0.28.1"})
+    assert apply_and_test(runner, tmp_path, BUMP) == BUMP
     assert runner.commands == [SWITCH, LOCK]
+
+
+def test_apply_and_test_restores_files_when_tests_fail(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(BEFORE)
+    (tmp_path / "uv.lock").write_text("old lock\n")
+    runner = FakeRunner(fail_on=TESTS)
+
+    assert apply_and_test(runner, tmp_path, BUMP) == BUMP
+    assert (tmp_path / "pyproject.toml").read_text() == BEFORE
+    assert (tmp_path / "uv.lock").read_text() == "old lock\n"
+
+
+class LockMakingRunner(FakeRunner):
+    def run(self, command: list[str], cwd: Path) -> bool:
+        if command == LOCK:
+            (cwd / "uv.lock").write_text("new lock\n")
+        return command != TESTS
+
+
+def test_apply_and_test_removes_new_lock_when_tests_fail(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(BEFORE)
+    runner = LockMakingRunner()
+
+    assert apply_and_test(runner, tmp_path, BUMP) == BUMP
+    assert not (tmp_path / "uv.lock").exists()
+
+
+TWO_DEPS = '[project]\ndependencies = ["httpx>=0.27", "rich>=13"]\n'
+
+
+class BadHttpxRunner:
+    """Tests fail whenever pyproject.toml asks for the new httpx."""
+
+    def run(self, command: list[str], cwd: Path) -> bool:
+        if command == TESTS:
+            return "httpx>=0.28.1" not in (cwd / "pyproject.toml").read_text()
+
+        return True
+
+
+def test_apply_and_test_undoes_only_the_bad_bump(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(TWO_DEPS)
+    bumps = {"httpx>=0.27": "httpx>=0.28.1", "rich>=13": "rich>=14.1.0"}
+
+    assert apply_and_test(BadHttpxRunner(), tmp_path, bumps) == {"httpx>=0.27": "httpx>=0.28.1"}
+    assert (tmp_path / "pyproject.toml").read_text() == TWO_DEPS.replace("rich>=13", "rich>=14.1.0")
+
+
+@pytest.mark.integration
+def test_real_upgrade(tmp_path: Path) -> None:
+    runner = SubprocessRunner(os.environ)
+
+    project = """
+[project]
+name = "demo"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["pytest>=8"]
+"""
+    (tmp_path / "pyproject.toml").write_text(project)
+
+    test_code = """
+from pathlib import Path
+
+
+def test_demo():
+    Path("ran.txt").touch()
+"""
+    (tmp_path / "test_demo.py").write_text(test_code)
+
+    assert runner.run(["git", "init"], tmp_path)
+    failed = apply_and_test(runner, tmp_path, {"pytest>=8": "pytest>=9"})
+
+    assert failed == {}
+    assert "pytest>=9" in (tmp_path / "pyproject.toml").read_text()
+    assert (tmp_path / "uv.lock").exists()
+    assert (tmp_path / "ran.txt").exists()

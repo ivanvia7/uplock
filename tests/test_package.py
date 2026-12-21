@@ -78,13 +78,20 @@ class FixedClient:
 
 
 class FailingTestsRunner:
-    """Looks like SubprocessRunner; git and uv lock pass, the repo's tests fail."""
+    """Tests fail only after upgrading httpx."""
 
     def __init__(self, environ: Mapping[str, str]) -> None:
         self.environ = environ
 
     def run(self, command: list[str], cwd: Path) -> bool:
-        return command != TESTS
+        if command == TESTS:
+            file_path = cwd / "pyproject.toml"
+            content = file_path.read_text()
+            upgraded = "httpx>=0.28.1" in content
+
+            return not upgraded
+
+        return True
 
 
 def test_failed_tests_exit_1(
@@ -107,3 +114,47 @@ def test_format_bumps() -> None:
 
 def test_format_no_bumps() -> None:
     assert format_bumps({}) == "Nothing to bump."
+
+
+class BrokenBaselineRunner(FailingTestsRunner):
+    def run(self, command: list[str], cwd: Path) -> bool:
+        assert command == TESTS
+        return False
+
+
+def test_broken_baseline_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file_path = tmp_path / "pyproject.toml"
+    file_path.write_text('[project]\ndependencies = ["httpx>=0.27"]\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("uplock.PyPIClient", FixedClient)
+    monkeypatch.setattr("uplock.SubprocessRunner", BrokenBaselineRunner)
+
+    assert main([]) == ExitCode.USAGE_ERROR
+    assert "tests must pass before upgrading" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "index_config",
+    [
+        '[[tool.uv.index]]\nurl = "https://packages.example/simple"',
+        '[tool.uv]\nindex-url = "https://packages.example/simple"',
+        '[tool.uv]\nextra-index-url = ["https://packages.example/simple"]',
+    ],
+)
+@pytest.mark.parametrize("argv", [[], ["--dry-run"]])
+def test_custom_index_exit_2_before_lookup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    index_config: str,
+    argv: list[str],
+) -> None:
+    project = '[project]\ndependencies = ["internal-package>=1"]\n'
+    (tmp_path / "pyproject.toml").write_text(project + index_config)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("uplock.PyPIClient", BrokenClient)
+
+    assert main(argv) == ExitCode.USAGE_ERROR
+    assert "custom uv indexes are not supported" in capsys.readouterr().err

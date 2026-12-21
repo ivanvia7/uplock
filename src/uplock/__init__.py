@@ -10,8 +10,15 @@ import httpx
 from pydantic import ValidationError
 
 from uplock.pypi import PyPIClient
-from uplock.pyproject import plan_file
-from uplock.repo import BRANCH, BranchError, SubprocessRunner, apply_and_test
+from uplock.pyproject import has_custom_index, has_workspace, plan_file
+from uplock.repo import (
+    BRANCH,
+    BaselineError,
+    BranchError,
+    SubprocessRunner,
+    apply_and_test,
+    check_baseline,
+)
 from uplock.settings import Settings
 
 
@@ -50,6 +57,14 @@ def main(argv: list[str] | None = None) -> int:
 
     text = Path("pyproject.toml").read_text()
 
+    if has_workspace(text):
+        sys.stderr.write("uplock: uv workspaces are not supported\n")
+        return ExitCode.USAGE_ERROR
+
+    if has_custom_index(text):
+        sys.stderr.write("uplock: custom uv indexes are not supported\n")
+        return ExitCode.USAGE_ERROR
+
     try:
         with httpx.Client(timeout=settings.pypi_timeout_seconds) as client:
             bumps = plan_file(text, PyPIClient(client))
@@ -61,14 +76,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run or not bumps:
         return ExitCode.OK
 
+    runner = SubprocessRunner(os.environ)
+    repo = Path.cwd()
+
     try:
-        passed = apply_and_test(SubprocessRunner(os.environ), Path.cwd(), bumps)
-    except BranchError as error:
+        check_baseline(runner, repo)
+        failed = apply_and_test(runner, repo, bumps)
+    except (BaselineError, BranchError) as error:
         sys.stderr.write(f"uplock: {error}\n")
         return ExitCode.USAGE_ERROR
 
-    if not passed:
-        sys.stderr.write(f"uplock: uv lock or the tests failed on branch {BRANCH}\n")
+    if failed:
+        sys.stderr.write(f"uplock: uv lock or the tests failed on branch {BRANCH}, undid:\n")
+        sys.stderr.write(format_bumps(failed) + "\n")
         return ExitCode.TESTS_FAILED
 
     return ExitCode.OK

@@ -69,3 +69,21 @@ def plan_file(text: str, source: VersionSource) -> dict[str, str]:
     sourced = read_sources(text)
 
     return plan_bumps(specifiers, sourced, source)
+
+
+def has_workspace(text: str) -> bool:
+    """Check whether this file declares a uv workspace."""
+    document = tomlkit.parse(text)
+    tool = document.get("tool", {})
+    uv = tool.get("uv", {})
+
+    return "workspace" in uv
+
+
+def has_custom_index(text: str) -> bool:
+    """Check for package indexes configured in pyproject.toml."""
+    document = tomlkit.parse(text)
+    tool = document.get("tool", {})
+    uv = tool.get("uv", {})
+
+    return "index" in uv or "index-url" in uv or "extra-index-url" in uv
