@@ -7,8 +7,10 @@ from enum import IntEnum
 from pathlib import Path
 
 import httpx
-from pydantic import ValidationError
+from packaging.requirements import Requirement
+from pydantic import SecretStr, ValidationError
 
+from uplock.changelog import GitHubClient, RateLimitError, find_changelog
 from uplock.pypi import PyPIClient
 from uplock.pyproject import has_custom_index, has_workspace, plan_file
 from uplock.repo import (
@@ -43,6 +45,34 @@ def format_bumps(bumps: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
+def format_changelogs(bumps: dict[str, str], pypi: PyPIClient, github: GitHubClient) -> str:
+    """One line per bump: the package and the page that says what changed."""
+    lines: list[str] = []
+
+    for new in bumps.values():
+        name = Requirement(new).name
+
+        try:
+            page = find_changelog(pypi.links(name), pypi.latest(name), github)
+        except (RateLimitError, httpx.HTTPError) as error:
+            page = f"skipped: {error}"
+
+        if page is None:
+            page = "no changelog found"
+
+        lines.append(f"{name}: {page}")
+
+    return "\n".join(lines)
+
+
+def github_headers(token: SecretStr | None) -> dict[str, str]:
+    """Headers that log us in to GitHub; empty when there is no token."""
+    if not token:
+        return {}
+
+    return {"Authorization": f"Bearer {token.get_secret_value()}"}
+
+
 def main(argv: list[str] | None = None) -> int:
     """Console entry point; its return value becomes the process exit code"""
     parser = argparse.ArgumentParser(prog="uplock")
@@ -73,6 +103,19 @@ def main(argv: list[str] | None = None) -> int:
         return ExitCode.NETWORK_ERROR
 
     sys.stdout.write(format_bumps(bumps) + "\n")
+
+    if bumps:
+        timeout = settings.pypi_timeout_seconds
+        headers = github_headers(settings.github_token)
+
+        with (
+            httpx.Client(timeout=timeout) as pypi_web,
+            httpx.Client(timeout=timeout, headers=headers) as github_web,
+        ):
+            changelogs = format_changelogs(bumps, PyPIClient(pypi_web), GitHubClient(github_web))
+
+        sys.stdout.write("\nWhat changed:\n" + changelogs + "\n")
+
     if args.dry_run or not bumps:
         return ExitCode.OK
 

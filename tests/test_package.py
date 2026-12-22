@@ -76,6 +76,9 @@ class FixedClient:
     def latest(self, name: str) -> str:
         return "0.28.1"
 
+    def links(self, name: str) -> dict[str, str]:
+        return {}
+
 
 class FailingTestsRunner:
     """Tests fail only after upgrading httpx."""
