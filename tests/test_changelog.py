@@ -4,6 +4,7 @@ import pytest
 from uplock import format_changelogs
 from uplock.changelog import GitHubClient, find_changelog
 from uplock.pypi import PyPIClient
+from uplock.settings import Settings
 
 RICH = "https://github.com/Textualize/rich"
 HTTPX = "https://github.com/encode/httpx"
@@ -22,7 +23,7 @@ def fake_github(request: httpx.Request) -> httpx.Response:
     if page is None:
         return httpx.Response(404)
 
-    return httpx.Response(200, json={"html_url": page})
+    return httpx.Response(200, json={"html_url": page, "body": "Fixed a bug"})
 
 
 @pytest.mark.parametrize(
@@ -46,7 +47,10 @@ def fake_github(request: httpx.Request) -> httpx.Response:
 def test_find_changelog(links: dict[str, str], version: str, expected: str | None) -> None:
     client = httpx.Client(transport=httpx.MockTransport(fake_github))
 
-    assert find_changelog(links, version, GitHubClient(client)) == expected
+    changelog = find_changelog(links, version, GitHubClient(client))
+    url = changelog.url if changelog else None
+
+    assert url == expected
 
 
 def fake_limit(request: httpx.Request) -> httpx.Response:
@@ -61,6 +65,6 @@ def test_rate_limit_becomes_a_note() -> None:
     client = httpx.Client(transport=httpx.MockTransport(fake_limit))
     bumps = {"rich>=14": "rich>=15.0.0"}
 
-    result = format_changelogs(bumps, PyPIClient(client), GitHubClient(client))
+    result = format_changelogs(bumps, PyPIClient(client), GitHubClient(client), None, Settings())
 
     assert result == "rich: skipped: GitHub takes no more requests for now"

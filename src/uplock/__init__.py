@@ -7,6 +7,7 @@ from enum import IntEnum
 from pathlib import Path
 
 import httpx
+from anthropic import Anthropic
 from packaging.requirements import Requirement
 from pydantic import SecretStr, ValidationError
 
@@ -22,6 +23,7 @@ from uplock.repo import (
     check_baseline,
 )
 from uplock.settings import Settings
+from uplock.summary import SummaryError, summarize
 
 
 class ExitCode(IntEnum):
@@ -45,7 +47,37 @@ def format_bumps(bumps: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def format_changelogs(bumps: dict[str, str], pypi: PyPIClient, github: GitHubClient) -> str:
+def claude_client(key: SecretStr | None) -> Anthropic | None:
+    """Return a client for Claude, or None when the user gave no key."""
+    if not key:
+        return None
+
+    return Anthropic(api_key=key.get_secret_value())
+
+
+def explain(claude: Anthropic | None, text: str, settings: Settings) -> str:
+    """Return Claude's line about a changelog, or nothing without a key or a text."""
+    if claude is None or not text:
+        return ""
+
+    try:
+        answer = summarize(claude, text, settings)
+    except SummaryError as error:
+        return f"\n  no summary: {error}"
+
+    if answer.breaking:
+        return f"\n  BREAKING: {answer.summary}"
+
+    return f"\n  {answer.summary}"
+
+
+def format_changelogs(
+    bumps: dict[str, str],
+    pypi: PyPIClient,
+    github: GitHubClient,
+    claude: Anthropic | None,
+    settings: Settings,
+) -> str:
     """One line per bump: the package and the page that says what changed."""
     lines: list[str] = []
 
@@ -53,14 +85,17 @@ def format_changelogs(bumps: dict[str, str], pypi: PyPIClient, github: GitHubCli
         name = Requirement(new).name
 
         try:
-            page = find_changelog(pypi.links(name), pypi.latest(name), github)
+            changelog = find_changelog(pypi.links(name), pypi.latest(name), github)
         except (RateLimitError, httpx.HTTPError) as error:
-            page = f"skipped: {error}"
+            lines.append(f"{name}: skipped: {error}")
+            continue
 
-        if page is None:
-            page = "no changelog found"
+        if changelog is None:
+            lines.append(f"{name}: no changelog found")
+            continue
 
-        lines.append(f"{name}: {page}")
+        summary = explain(claude, changelog.text, settings)
+        lines.append(f"{name}: {changelog.url}{summary}")
 
     return "\n".join(lines)
 
@@ -112,7 +147,13 @@ def main(argv: list[str] | None = None) -> int:
             httpx.Client(timeout=timeout) as pypi_web,
             httpx.Client(timeout=timeout, headers=headers) as github_web,
         ):
-            changelogs = format_changelogs(bumps, PyPIClient(pypi_web), GitHubClient(github_web))
+            changelogs = format_changelogs(
+                bumps,
+                PyPIClient(pypi_web),
+                GitHubClient(github_web),
+                claude_client(settings.anthropic_api_key),
+                settings,
+            )
 
         sys.stdout.write("\nWhat changed:\n" + changelogs + "\n")
 

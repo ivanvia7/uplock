@@ -1,0 +1,12 @@
+[
+  {"repo": "Textualize/rich", "version": "15.0.0", "breaking": true},
+  {"repo": "encode/httpx", "version": "0.28.0", "breaking": true},
+  {"repo": "pallets/flask", "version": "3.1.0", "breaking": true},
+  {"repo": "pallets/click", "version": "8.2.0", "breaking": true},
+  {"repo": "urllib3/urllib3", "version": "2.3.0", "breaking": true},
+  {"repo": "encode/httpx", "version": "0.28.1", "breaking": false},
+  {"repo": "encode/httpx", "version": "0.27.0", "breaking": false},
+  {"repo": "pallets/click", "version": "8.1.8", "breaking": false},
+  {"repo": "pypa/packaging", "version": "25.0", "breaking": false},
+  {"repo": "tqdm/tqdm", "version": "4.67.1", "breaking": false}
+]

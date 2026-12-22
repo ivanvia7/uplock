@@ -11,3 +11,8 @@ class Settings(BaseSettings):
 
     pypi_timeout_seconds: float = Field(default=10.0, gt=0)
     github_token: SecretStr | None = None
+
+    anthropic_api_key: SecretStr | None = None
+    claude_model: str = "claude-opus-5-6"
+    claude_max_tokens: int = Field(default=16_000, gt=0)
+    changelog_max_chars: int = Field(default=20_000, gt=0)

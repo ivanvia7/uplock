@@ -1,9 +1,18 @@
 """Find the page that says what changed in a package version."""
 
+from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlsplit
 
 import httpx
+
+
+@dataclass
+class Changelog:
+    """A page that says what changed, and its text when we have it."""
+
+    url: str
+    text: str
 
 
 def find_repo(links: dict[str, str]) -> str | None:
@@ -33,8 +42,9 @@ class GitHubClient:
     def __init__(self, client: httpx.Client) -> None:
         self.client = client
 
-    def release(self, repo: str, version: str) -> str | None:
-        """Return the link to a version's release page, or None when there is none."""
+    def release(self, repo: str, version: str) -> Changelog | None:
+        """Return a version's release page, or None when there is none."""
+
         for tag in [f"v{version}", version]:
             url = f"https://api.github.com/repos/{repo}/releases/tags/{tag}"
             response = self.client.get(url, follow_redirects=True)
@@ -46,7 +56,8 @@ class GitHubClient:
                 continue
 
             response.raise_for_status()
-            return str(response.json()["html_url"])
+            release = response.json()
+            return Changelog(url=release["html_url"], text=release["body"] or "")
 
         return None
 
@@ -54,7 +65,7 @@ class GitHubClient:
 class ReleaseSource(Protocol):
     """Anything that can find the release page of a version."""
 
-    def release(self, repo: str, version: str) -> str | None: ...
+    def release(self, repo: str, version: str) -> Changelog | None: ...
 
 
 LABELS = ("changelog", "changes", "release notes", "history")
@@ -69,7 +80,7 @@ def changelog_link(links: dict[str, str]) -> str | None:
     return None
 
 
-def find_changelog(links: dict[str, str], version: str, source: ReleaseSource) -> str | None:
+def find_changelog(links: dict[str, str], version: str, source: ReleaseSource) -> Changelog | None:
     """Return the release page, else the package's own changelog link, else None."""
     repo = find_repo(links)
 
@@ -78,4 +89,9 @@ def find_changelog(links: dict[str, str], version: str, source: ReleaseSource) -
         if page is not None:
             return page
 
-    return changelog_link(links)
+    link = changelog_link(links)
+
+    if link is None:
+        return None
+
+    return Changelog(url=link, text="")
