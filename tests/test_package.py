@@ -6,6 +6,7 @@ import pytest
 
 from uplock import ExitCode, format_upgrades, main
 from uplock.repo import TESTS
+from uplock.result import Result, load_result, save_result
 
 LOCAL_ONLY = """
 [project]
@@ -170,7 +171,7 @@ def test_pr_without_settings_exit_2(
     monkeypatch.delenv("UPLOCK_GITHUB_REPOSITORY", raising=False)
 
     assert main(["--pr"]) == ExitCode.USAGE_ERROR
-    assert "--pr needs UPLOCK_GITHUB_TOKEN" in capsys.readouterr().err
+    assert "a PR needs UPLOCK_GITHUB_TOKEN" in capsys.readouterr().err
 
 
 class PassingRunner(FailingTestsRunner):
@@ -217,3 +218,61 @@ def test_failed_push_exit_2(
 
     assert main(["--pr"]) == ExitCode.USAGE_ERROR
     assert "this command failed: git push" in capsys.readouterr().err
+
+
+def test_save_writes_the_result_and_reads_no_changelogs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "pyproject.toml").write_text('[project]\ndependencies = ["httpx>=0.27"]\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("uplock.PyPIClient", FixedClient)
+    monkeypatch.setattr("uplock.SubprocessRunner", FailingTestsRunner)
+
+    assert main(["--save", "result.json"]) == ExitCode.OK
+
+    saved = load_result(tmp_path / "result.json")
+    assert saved == Result(succeeded={}, failed={"httpx>=0.27": "httpx>=0.28.1"})
+    assert "What changed" not in capsys.readouterr().out
+
+
+def test_save_with_nothing_to_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "pyproject.toml").write_text(LOCAL_ONLY)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["--save", "result.json"]) == ExitCode.OK
+    assert load_result(tmp_path / "result.json") == Result(succeeded={}, failed={})
+
+
+class GitOnlyRunner(FailingTestsRunner):
+    def run(self, command: list[str], cwd: Path) -> bool:
+        assert command[0] == "git"
+        return True
+
+
+@pytest.mark.parametrize(
+    ("failed", "exit_code"),
+    [
+        ({}, ExitCode.OK),
+        ({"rich>=13": "rich>=14.1.0"}, ExitCode.TESTS_FAILED),
+    ],
+)
+def test_publish_opens_the_pr_and_runs_only_git(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failed: dict[str, str],
+    exit_code: ExitCode,
+) -> None:
+    prepare_pr_run(tmp_path, monkeypatch)
+    monkeypatch.setattr("uplock.SubprocessRunner", GitOnlyRunner)
+    result = Result(succeeded={"httpx>=0.27": "httpx>=0.28.1"}, failed=failed)
+    save_result(tmp_path / "result.json", result)
+
+    assert main(["--publish", "result.json"]) == exit_code
+    assert "Pull request: https://github.com/me/app/pull/1" in capsys.readouterr().out
+
+
+def test_publish_without_a_file_exit_2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    prepare_pr_run(tmp_path, monkeypatch)
+
+    assert main(["--publish", "result.json"]) == ExitCode.USAGE_ERROR

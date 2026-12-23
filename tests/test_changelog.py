@@ -42,6 +42,8 @@ def fake_github(request: httpx.Request) -> httpx.Response:
             SQLALCHEMY,
         ),
         ({"Source": "https://github.com/boto/boto3"}, "1.45.6", None),
+        ({"Changelog": "https://evil.com\n@octocat"}, "1.0", None),
+        ({"Changelog": "http://evil.com/changes"}, "1.0", None),
     ],
 )
 def test_find_changelog(links: dict[str, str], version: str, expected: str | None) -> None:

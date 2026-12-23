@@ -46,6 +46,23 @@ def test_subprocess_runner_hides_tokens(tmp_path: Path) -> None:
     assert runner.run([sys.executable, "-c", check], tmp_path)
 
 
+def test_target_code_that_prints_its_env_shows_no_secret(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "print_env.py").write_text("import os\nprint(dict(os.environ))\n")
+    environ = {
+        "PATH": os.environ["PATH"],
+        "UPLOCK_GITHUB_TOKEN": "fake-github-token",
+        "UPLOCK_ANTHROPIC_API_KEY": "fake-claude-key",
+    }
+
+    assert SubprocessRunner(environ).run([sys.executable, "print_env.py"], tmp_path)
+
+    output = capfd.readouterr().out
+    assert "PATH" in output
+    assert "fake-" not in output
+
+
 def test_subprocess_runner_reports_failure(tmp_path: Path) -> None:
     runner = SubprocessRunner({"PATH": os.environ["PATH"]})
 

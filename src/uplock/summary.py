@@ -53,6 +53,10 @@ def summarize(client: Anthropic, text: str, settings: Settings) -> Summary:
 
 def clean(text: str) -> str:
     """Make Claude's words safe to show: no links, mentions or HTML."""
+    for char in text:
+        if not char.isprintable():
+            text = text.replace(char, " ")
+
     # \S means any character except a space, so \S* and \S+ take the rest of the word.
     # \S*://\S+  a word with :// inside, like https://evil.com
     # |          or

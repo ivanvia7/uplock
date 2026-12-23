@@ -26,7 +26,9 @@ from uplock.repo import (
     apply_and_test,
     check_baseline,
     save_and_push,
+    start_branch,
 )
+from uplock.result import Result, ResultError, load_result, save_result
 from uplock.settings import Settings
 from uplock.summary import SummaryError, summarize
 
@@ -130,11 +132,85 @@ def print_time(part: str, started: float) -> None:
     sys.stderr.write(f"uplock: {part} took {seconds:.1f} s\n")
 
 
+def read_changelogs(upgrades: dict[str, str], settings: Settings) -> str:
+    """Connect to PyPI, GitHub and Claude, and return the text about every upgrade."""
+    timeout = settings.pypi_timeout_seconds
+    headers = github_headers(settings.github_token)
+
+    started = time.perf_counter()
+
+    with (
+        httpx.Client(timeout=timeout) as pypi_web,
+        httpx.Client(timeout=timeout, headers=headers) as github_web,
+    ):
+        changelogs = format_changelogs(
+            upgrades,
+            PyPIClient(pypi_web),
+            GitHubClient(github_web),
+            claude_client(settings.anthropic_api_key),
+            settings,
+        )
+
+    print_time("reading changelogs", started)
+
+    return changelogs
+
+
+def open_pull_request(runner: Runner, settings: Settings, result: Result, changelogs: str) -> int:
+    """Push the branch, open the pull request and print its link."""
+    failed_text = format_upgrades(result.failed) if result.failed else ""
+    body = pr_body(format_upgrades(result.succeeded), changelogs, failed_text)
+
+    try:
+        link = publish(runner, settings, body)
+    except PushError as error:
+        sys.stderr.write(f"uplock: {error}\n")
+        return ExitCode.USAGE_ERROR
+    except httpx.HTTPError as error:
+        sys.stderr.write(f"uplock: cannot open the pull request: {error}\n")
+        return ExitCode.NETWORK_ERROR
+
+    sys.stdout.write(f"\nPull request: {link}\n")
+    return ExitCode.OK
+
+
+def publish_saved(path: Path, settings: Settings) -> int:
+    """Open the pull request from a saved result; never run the target's code."""
+    try:
+        result = load_result(path)
+    except (OSError, ResultError) as error:
+        sys.stderr.write(f"uplock: {error}\n")
+        return ExitCode.USAGE_ERROR
+
+    if not result.succeeded:
+        sys.stdout.write("Nothing to publish.\n")
+        return ExitCode.TESTS_FAILED if result.failed else ExitCode.OK
+
+    changelogs = read_changelogs(result.succeeded, settings)
+    runner = SubprocessRunner(os.environ)
+
+    try:
+        start_branch(runner, Path.cwd())
+    except BranchError as error:
+        sys.stderr.write(f"uplock: {error}\n")
+        return ExitCode.USAGE_ERROR
+
+    exit_code = open_pull_request(runner, settings, result, changelogs)
+
+    if exit_code == ExitCode.OK and result.failed:
+        return ExitCode.TESTS_FAILED
+
+    return exit_code
+
+
 def main(argv: list[str] | None = None) -> int:
     """Console entry point; its return value becomes the process exit code"""
     parser = argparse.ArgumentParser(prog="uplock")
-    parser.add_argument("--dry-run", action="store_true", help="print the upgrades, change nothing")
-    parser.add_argument("--pr", action="store_true", help="open or update a pull request")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--dry-run", action="store_true", help="print the upgrades, change nothing")
+    modes.add_argument("--pr", action="store_true", help="open or update a pull request")
+    modes.add_argument("--save", type=Path, metavar="FILE", help="test, then save the result")
+    modes.add_argument("--publish", type=Path, metavar="FILE", help="open a PR from the saved file")
     args = parser.parse_args(argv)
 
     try:
@@ -143,9 +219,12 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"uplock: bad setting\n{error}\n")
         return ExitCode.USAGE_ERROR
 
-    if args.pr and not (settings.github_token and settings.github_repository):
-        sys.stderr.write("uplock: --pr needs UPLOCK_GITHUB_TOKEN and UPLOCK_GITHUB_REPOSITORY\n")
+    if (args.pr or args.publish) and not (settings.github_token and settings.github_repository):
+        sys.stderr.write("uplock: a PR needs UPLOCK_GITHUB_TOKEN and UPLOCK_GITHUB_REPOSITORY\n")
         return ExitCode.USAGE_ERROR
+
+    if args.publish:
+        return publish_saved(args.publish, settings)
 
     text = Path("pyproject.toml").read_text()
 
@@ -170,27 +249,12 @@ def main(argv: list[str] | None = None) -> int:
 
     sys.stdout.write(format_upgrades(upgrades) + "\n")
 
-    if upgrades:
-        timeout = settings.pypi_timeout_seconds
-        headers = github_headers(settings.github_token)
-
-        started = time.perf_counter()
-
-        with (
-            httpx.Client(timeout=timeout) as pypi_web,
-            httpx.Client(timeout=timeout, headers=headers) as github_web,
-        ):
-            changelogs = format_changelogs(
-                upgrades,
-                PyPIClient(pypi_web),
-                GitHubClient(github_web),
-                claude_client(settings.anthropic_api_key),
-                settings,
-            )
-
-        print_time("reading changelogs", started)
-
+    if upgrades and not args.save:
+        changelogs = read_changelogs(upgrades, settings)
         sys.stdout.write("\nWhat changed:\n" + changelogs + "\n")
+
+    if args.save and not upgrades:
+        save_result(args.save, Result(succeeded={}, failed={}))
 
     if args.dry_run or not upgrades:
         return ExitCode.OK
@@ -218,20 +282,17 @@ def main(argv: list[str] | None = None) -> int:
         if old_requirement not in failed:
             succeeded[old_requirement] = new_requirement
 
+    result = Result(succeeded=succeeded, failed=failed)
+
+    if args.save:
+        save_result(args.save, result)
+        return ExitCode.OK
+
     if args.pr and succeeded:
-        failed_text = format_upgrades(failed) if failed else ""
-        body = pr_body(format_upgrades(succeeded), changelogs, failed_text)
+        exit_code = open_pull_request(runner, settings, result, changelogs)
 
-        try:
-            link = publish(runner, settings, body)
-        except PushError as error:
-            sys.stderr.write(f"uplock: {error}\n")
-            return ExitCode.USAGE_ERROR
-        except httpx.HTTPError as error:
-            sys.stderr.write(f"uplock: cannot open the pull request: {error}\n")
-            return ExitCode.NETWORK_ERROR
-
-        sys.stdout.write(f"\nPull request: {link}\n")
+        if exit_code != ExitCode.OK:
+            return exit_code
 
     if failed:
         sys.stderr.write(f"uplock: uv lock or the tests failed on branch {BRANCH}, undid:\n")

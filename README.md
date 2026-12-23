@@ -2,7 +2,7 @@
 
 Upgrade the dependencies of a uv project, relock, run the tests, and open a PR that explains each changelog.
 
-Status: early development, not released. Days 1 to 8 of 11 are done: upgrades, rollback, changelogs, pull request and GitHub Action work.
+Status: early development, not released. Days 1 to 9 of 11 are done: upgrades, rollback, changelogs, pull request and GitHub Action work.
 
 ## Usage
 
@@ -12,9 +12,12 @@ Run inside a uv project that uses pytest:
 uplock --dry-run  # print the upgrades, change nothing
 uplock            # upgrade and test on the branch uplock/upgrade
 uplock --pr       # also push the branch and open or update one pull request
+
+uplock --save result.json     # upgrade and test, then save the result; needs no secrets
+uplock --publish result.json  # open the pull request from that file; runs no tests
 ```
 
-`--pr` needs `UPLOCK_GITHUB_TOKEN` and `UPLOCK_GITHUB_REPOSITORY` (`owner/name`).
+`--pr` and `--publish` need `UPLOCK_GITHUB_TOKEN` and `UPLOCK_GITHUB_REPOSITORY` (`owner/name`).
 
 `UPLOCK_ANTHROPIC_API_KEY` is optional. With it, changelog text is sent to Anthropic and Claude explains each one. Without it, uplock prints only the links.
 
@@ -33,17 +36,35 @@ on:
     - cron: "0 6 * * 1"
   workflow_dispatch:
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
-  upgrade:
+  test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ivanvia7/uplock@main
+        with:
+          mode: test
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: ivanvia7/uplock@main
+        with:
+          mode: publish
 ```
+
+The `test` job runs your tests and never gets a token that can write, or the Claude key. The `publish` job has them, but never runs your code.
 
 The repository must also allow GitHub Actions to create pull requests (Settings, Actions, General).
 

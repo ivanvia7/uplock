@@ -41,6 +41,11 @@ def fake_claude(answer: str, stop_reason: str) -> Anthropic:
             "end_turn",
             "\n  Thanks @ octocat! See (link removed) < b>now< /b>",
         ),
+        (
+            '{"breaking": false, "summary": "\\u001b[31mAll good"}',
+            "end_turn",
+            "\n  [31mAll good",
+        ),
         ("I will not answer.", "end_turn", "\n  no summary: Claude failed: ValidationError"),
         (
             '{"breaking": false, "summary": "Half"}',

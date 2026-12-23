@@ -2,28 +2,62 @@ name: uplock
 description: Upgrade uv dependencies one by one, test each, and open one pull request
 
 inputs:
+  mode:
+    description: "test: upgrade and run the tests, no secrets. publish: open the pull request"
+    required: true
   github-token:
-    description: Token that pushes the branch and opens the pull request
+    description: Token that pushes the branch and opens the pull request, used only by publish
     default: ${{ github.token }}
   anthropic-api-key:
-    description: Optional key; with it, Claude explains each changelog
+    description: Optional key, used only by publish; with it, Claude explains each changelog
     default: ""
 
 runs:
   using: composite
   steps:
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-
-    - name: Set the commit author
+    - name: Check the mode
+      if: inputs.mode != 'test' && inputs.mode != 'publish'
       shell: bash
       run: |
-        git config --global user.name "github-actions[bot]"
-        git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        echo "uplock: mode must be test or publish"
+        exit 2
 
-    - name: Run uplock
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      with:
+        # Both jobs would share the cache, so a bad test could put its own code into it.
+        enable-cache: false
+
+    - name: Upgrade and test
+      if: inputs.mode == 'test'
+      shell: bash
+      run: |
+        mkdir "$RUNNER_TEMP/uplock"
+        uvx --from "$GITHUB_ACTION_PATH" uplock --save "$RUNNER_TEMP/uplock/result.json"
+        cp pyproject.toml uv.lock "$RUNNER_TEMP/uplock/"
+
+    - name: Hand the result to the publish job
+      if: inputs.mode == 'test'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: uplock
+        path: ${{ runner.temp }}/uplock
+
+    - name: Get the result of the test job
+      if: inputs.mode == 'publish'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      with:
+        name: uplock
+        path: ${{ runner.temp }}/uplock
+
+    - name: Open the pull request
+      if: inputs.mode == 'publish'
       shell: bash
       env:
         UPLOCK_GITHUB_TOKEN: ${{ inputs.github-token }}
         UPLOCK_GITHUB_REPOSITORY: ${{ github.repository }}
         UPLOCK_ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
-      run: uvx --from "$GITHUB_ACTION_PATH" uplock --pr
+      run: |
+        git config --global user.name "github-actions[bot]"
+        git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        cp "$RUNNER_TEMP/uplock/pyproject.toml" "$RUNNER_TEMP/uplock/uv.lock" .
+        uvx --from "$GITHUB_ACTION_PATH" uplock --publish "$RUNNER_TEMP/uplock/result.json"

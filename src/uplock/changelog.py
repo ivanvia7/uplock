@@ -1,5 +1,6 @@
 """Find the page that says what changed in a package version."""
 
+import re
 from dataclasses import dataclass
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -71,10 +72,15 @@ class ReleaseSource(Protocol):
 LABELS = ("changelog", "changes", "release notes", "history")
 
 
+def is_safe(link: str) -> bool:
+    """Say if a link is plain https, with no spaces, mentions or Markdown inside."""
+    return re.fullmatch(r"https://[A-Za-z0-9./_~%?=&#+:-]+", link) is not None
+
+
 def changelog_link(links: dict[str, str]) -> str | None:
     """Return the changelog link a package lists on PyPI, or None."""
     for label, link in links.items():
-        if label.lower() in LABELS:
+        if label.lower() in LABELS and is_safe(link):
             return link
 
     return None
