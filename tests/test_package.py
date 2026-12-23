@@ -4,7 +4,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from uplock import ExitCode, format_bumps, main
+from uplock import ExitCode, format_upgrades, main
 from uplock.repo import TESTS
 
 LOCAL_ONLY = """
@@ -26,14 +26,14 @@ def test_bad_setting_exit_2(
     assert "uplock: bad setting" in captured.err
 
 
-def test_dry_run_prints_bumps(
+def test_dry_run_prints_upgrades(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (tmp_path / "pyproject.toml").write_text(LOCAL_ONLY)
     monkeypatch.chdir(tmp_path)
 
     assert main(["--dry-run"]) == ExitCode.OK
-    assert capsys.readouterr().out == "Nothing to bump.\n"
+    assert capsys.readouterr().out == "Nothing to upgrade.\n"
 
 
 class BrokenClient:
@@ -57,14 +57,14 @@ def test_network_error_exit_3(
     assert "cannot reach PyPI" in capsys.readouterr().err
 
 
-def test_nothing_to_bump_skips_the_branch(
+def test_nothing_to_upgrade_skips_the_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (tmp_path / "pyproject.toml").write_text(LOCAL_ONLY)
     monkeypatch.chdir(tmp_path)
 
     assert main([]) == ExitCode.OK
-    assert capsys.readouterr().out == "Nothing to bump.\n"
+    assert capsys.readouterr().out == "Nothing to upgrade.\n"
 
 
 class FixedClient:
@@ -109,14 +109,14 @@ def test_failed_tests_exit_1(
     assert "tests failed on branch uplock/upgrade" in capsys.readouterr().err
 
 
-def test_format_bumps() -> None:
-    bumps = {"httpx>=0.27": "httpx>=0.29.0", "rich>=13": "rich>=14.1.0"}
+def test_format_upgrades() -> None:
+    upgrades = {"httpx>=0.27": "httpx>=0.29.0", "rich>=13": "rich>=14.1.0"}
 
-    assert format_bumps(bumps) == "httpx>=0.27 -> httpx>=0.29.0\nrich>=13 -> rich>=14.1.0"
+    assert format_upgrades(upgrades) == "httpx>=0.27 -> httpx>=0.29.0\nrich>=13 -> rich>=14.1.0"
 
 
-def test_format_no_bumps() -> None:
-    assert format_bumps({}) == "Nothing to bump."
+def test_format_no_upgrades() -> None:
+    assert format_upgrades({}) == "Nothing to upgrade."
 
 
 class BrokenBaselineRunner(FailingTestsRunner):
@@ -161,3 +161,59 @@ def test_custom_index_exit_2_before_lookup(
 
     assert main(argv) == ExitCode.USAGE_ERROR
     assert "custom uv indexes are not supported" in capsys.readouterr().err
+
+
+def test_pr_without_settings_exit_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("UPLOCK_GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("UPLOCK_GITHUB_REPOSITORY", raising=False)
+
+    assert main(["--pr"]) == ExitCode.USAGE_ERROR
+    assert "--pr needs UPLOCK_GITHUB_TOKEN" in capsys.readouterr().err
+
+
+class PassingRunner(FailingTestsRunner):
+    def run(self, command: list[str], cwd: Path) -> bool:
+        return True
+
+
+def fake_open_or_update(web: httpx.Client, repo: str, title: str, body: str) -> str:
+    assert web.headers["Authorization"] == "Bearer fake-token"
+    assert "httpx>=0.27 -> httpx>=0.28.1" in body
+
+    return f"https://github.com/{repo}/pull/1"
+
+
+def prepare_pr_run(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (folder / "pyproject.toml").write_text('[project]\ndependencies = ["httpx>=0.27"]\n')
+    monkeypatch.chdir(folder)
+    monkeypatch.setenv("UPLOCK_GITHUB_TOKEN", "fake-token")
+    monkeypatch.setenv("UPLOCK_GITHUB_REPOSITORY", "me/app")
+    monkeypatch.setattr("uplock.PyPIClient", FixedClient)
+    monkeypatch.setattr("uplock.open_or_update", fake_open_or_update)
+
+
+def test_pr_prints_the_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prepare_pr_run(tmp_path, monkeypatch)
+    monkeypatch.setattr("uplock.SubprocessRunner", PassingRunner)
+
+    assert main(["--pr"]) == ExitCode.OK
+    assert "Pull request: https://github.com/me/app/pull/1" in capsys.readouterr().out
+
+
+class FailingPushRunner(FailingTestsRunner):
+    def run(self, command: list[str], cwd: Path) -> bool:
+        return "push" not in command
+
+
+def test_failed_push_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prepare_pr_run(tmp_path, monkeypatch)
+    monkeypatch.setattr("uplock.SubprocessRunner", FailingPushRunner)
+
+    assert main(["--pr"]) == ExitCode.USAGE_ERROR
+    assert "this command failed: git push" in capsys.readouterr().err

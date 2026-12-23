@@ -1,11 +1,11 @@
-"""Bump the version in one dependency specifier, leaving the rest untouched."""
+"""Upgrade the version in one dependency specifier, leaving the rest untouched."""
 
 import re
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-# Finds the version to bump, in three groups. In "httpx >= 0.27,<1.0":
+# Finds the version to upgrade, in three groups. In "httpx >= 0.27,<1.0":
 #   group 1  (>=|==|~=)   the operator: >=, == or ~=           -> ">="
 #   group 2  (\s*)        any spaces after it, kept as they are -> " "
 #   group 3  ([^,;\s]+)   the version: runs until , ; or space  -> "0.27"
@@ -13,20 +13,20 @@ from packaging.utils import canonicalize_name
 LOWER_BOUND = re.compile(r"(>=|==|~=)(\s*)([^,;\s]+)")
 
 
-def bump_specifier(specifier: str, new_version: str) -> str:
+def upgrade_specifier(specifier: str, new_version: str) -> str:
     """Replace the first >=, == or ~= version with new_version, unless an upper bound forbids it."""
-    bumped = LOWER_BOUND.sub(
+    upgraded = LOWER_BOUND.sub(
         lambda match: match.group(1) + match.group(2) + new_version, specifier, count=1
     )
 
-    if new_version not in Requirement(bumped).specifier:
+    if new_version not in Requirement(upgraded).specifier:
         return specifier
 
-    return bumped
+    return upgraded
 
 
-def can_bump(specifier: str, sourced: set[str]) -> bool:
-    """Say if this dependency comes from PyPI, so uplock may bump it."""
+def can_upgrade(specifier: str, sourced: set[str]) -> bool:
+    """Say if this dependency comes from PyPI, so uplock may upgrade it."""
     requirement = Requirement(specifier)
 
     if requirement.url is not None:

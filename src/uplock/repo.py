@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
-from uplock.pyproject import apply_bumps
+from uplock.pyproject import apply_upgrades
 
 KEEP = ("PATH", "HOME")
 
@@ -73,7 +73,7 @@ TESTS = ["uv", "run", "pytest"]
 
 
 class BaselineError(Exception):
-    """The repo's tests fail before any bump, so uplock cannot judge a bump."""
+    """The repo's tests fail before any upgrade, so uplock cannot judge a upgrade."""
 
 
 def check_baseline(runner: Runner, repo: Path) -> None:
@@ -82,12 +82,12 @@ def check_baseline(runner: Runner, repo: Path) -> None:
         raise BaselineError("tests must pass before upgrading; no tests counts as not passing")
 
 
-def try_bump(runner: Runner, repo: Path, old: str, new: str) -> bool:
-    """Write one bump; keep it when uv lock and the tests pass, else put the files back."""
+def try_upgrade(runner: Runner, repo: Path, old_requirement: str, new_requirement: str) -> bool:
+    """Write one upgrade; keep it when uv lock and the tests pass, else put the files back."""
     saved = snapshot(repo)
 
     pyproject = repo / "pyproject.toml"
-    pyproject.write_text(apply_bumps(pyproject.read_text(), {old: new}))
+    pyproject.write_text(apply_upgrades(pyproject.read_text(), {old_requirement: new_requirement}))
 
     if runner.run(LOCK, repo) and runner.run(TESTS, repo):
         return True
@@ -96,13 +96,30 @@ def try_bump(runner: Runner, repo: Path, old: str, new: str) -> bool:
     return False
 
 
-def apply_and_test(runner: Runner, repo: Path, bumps: dict[str, str]) -> dict[str, str]:
-    """Try each bump alone on uplock's branch; return the ones that failed and were undone."""
+def apply_and_test(runner: Runner, repo: Path, upgrades: dict[str, str]) -> dict[str, str]:
+    """Try each upgrade alone on uplock's branch; return the ones that failed and were undone."""
     start_branch(runner, repo)
     failed: dict[str, str] = {}
 
-    for old, new in bumps.items():
-        if not try_bump(runner, repo, old, new):
-            failed[old] = new
+    for old_requirement, new_requirement in upgrades.items():
+        if not try_upgrade(runner, repo, old_requirement, new_requirement):
+            failed[old_requirement] = new_requirement
 
     return failed
+
+
+class PushError(Exception):
+    """git could not save the changes or send them to GitHub."""
+
+
+def save_and_push(runner: Runner, repo: Path) -> None:
+    """Commit the two changed files and push BRANCH, replacing its old version."""
+    commands = [
+        ["git", "add", *FILES],
+        ["git", "commit", "-m", "Upgrade dependencies"],
+        ["git", "push", "--force", "origin", BRANCH],
+    ]
+
+    for command in commands:
+        if not runner.run(command, repo):
+            raise PushError(f"this command failed: {' '.join(command)}")

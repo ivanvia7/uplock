@@ -1,6 +1,6 @@
 import pytest
 
-from uplock.specifier import bump_specifier, can_bump
+from uplock.specifier import can_upgrade, upgrade_specifier
 
 
 @pytest.mark.parametrize(
@@ -18,13 +18,13 @@ from uplock.specifier import bump_specifier, can_bump
         ("httpx", "httpx"),
     ],
 )
-def test_bump_specifier(specifier: str, expected: str) -> None:
-    assert bump_specifier(specifier, "0.28.1") == expected
+def test_upgrade_specifier(specifier: str, expected: str) -> None:
+    assert upgrade_specifier(specifier, "0.28.1") == expected
 
 
-def test_bump_specifier_keeps_line_when_upper_bound_forbids_version() -> None:
-    assert bump_specifier("httpx>=0.27,<1", "1.2") == "httpx>=0.27,<1"
-    assert bump_specifier("httpx>=0.27,<2", "2.0b1") == "httpx>=0.27,<2"
+def test_upgrade_specifier_keeps_line_when_upper_bound_forbids_version() -> None:
+    assert upgrade_specifier("httpx>=0.27,<1", "1.2") == "httpx>=0.27,<1"
+    assert upgrade_specifier("httpx>=0.27,<2", "2.0b1") == "httpx>=0.27,<2"
 
 
 @pytest.mark.parametrize(
@@ -40,5 +40,5 @@ def test_bump_specifier_keeps_line_when_upper_bound_forbids_version() -> None:
         ("HTTPX>=0.27", {"httpx"}, False),
     ],
 )
-def test_can_bump(specifier: str, sourced: set[str], expected: bool) -> None:
-    assert can_bump(specifier, sourced) == expected
+def test_can_upgrade(specifier: str, sourced: set[str], expected: bool) -> None:
+    assert can_upgrade(specifier, sourced) == expected

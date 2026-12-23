@@ -1,0 +1,29 @@
+name: uplock
+description: Upgrade uv dependencies one by one, test each, and open one pull request
+
+inputs:
+  github-token:
+    description: Token that pushes the branch and opens the pull request
+    default: ${{ github.token }}
+  anthropic-api-key:
+    description: Optional key; with it, Claude explains each changelog
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+
+    - name: Set the commit author
+      shell: bash
+      run: |
+        git config --global user.name "github-actions[bot]"
+        git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+    - name: Run uplock
+      shell: bash
+      env:
+        UPLOCK_GITHUB_TOKEN: ${{ inputs.github-token }}
+        UPLOCK_GITHUB_REPOSITORY: ${{ github.repository }}
+        UPLOCK_ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+      run: uvx --from "$GITHUB_ACTION_PATH" uplock --pr

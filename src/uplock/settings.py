@@ -11,6 +11,7 @@ class Settings(BaseSettings):
 
     pypi_timeout_seconds: float = Field(default=10.0, gt=0)
     github_token: SecretStr | None = None
+    github_repository: str = ""
 
     anthropic_api_key: SecretStr | None = None
     claude_model: str = "claude-opus-5-6"

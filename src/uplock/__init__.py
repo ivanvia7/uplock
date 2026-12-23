@@ -3,6 +3,7 @@
 import argparse
 import os
 import sys
+import time
 from enum import IntEnum
 from pathlib import Path
 
@@ -12,15 +13,19 @@ from packaging.requirements import Requirement
 from pydantic import SecretStr, ValidationError
 
 from uplock.changelog import GitHubClient, RateLimitError, find_changelog
+from uplock.pull_request import open_or_update, pr_body
 from uplock.pypi import PyPIClient
 from uplock.pyproject import has_custom_index, has_workspace, plan_file
 from uplock.repo import (
     BRANCH,
     BaselineError,
     BranchError,
+    PushError,
+    Runner,
     SubprocessRunner,
     apply_and_test,
     check_baseline,
+    save_and_push,
 )
 from uplock.settings import Settings
 from uplock.summary import SummaryError, summarize
@@ -35,14 +40,14 @@ class ExitCode(IntEnum):
     NETWORK_ERROR = 3
 
 
-def format_bumps(bumps: dict[str, str]) -> str:
-    """One line per bump: the old specifier, an arrow, the new one."""
-    if not bumps:
-        return "Nothing to bump."
+def format_upgrades(upgrades: dict[str, str]) -> str:
+    """One line per upgrade: the old requirement, an arrow, the new one."""
+    if not upgrades:
+        return "Nothing to upgrade."
 
     lines: list[str] = []
-    for old, new in bumps.items():
-        lines.append(f"{old} -> {new}")
+    for old_requirement, new_requirement in upgrades.items():
+        lines.append(f"{old_requirement} -> {new_requirement}")
 
     return "\n".join(lines)
 
@@ -72,17 +77,17 @@ def explain(claude: Anthropic | None, text: str, settings: Settings) -> str:
 
 
 def format_changelogs(
-    bumps: dict[str, str],
+    upgrades: dict[str, str],
     pypi: PyPIClient,
     github: GitHubClient,
     claude: Anthropic | None,
     settings: Settings,
 ) -> str:
-    """One line per bump: the package and the page that says what changed."""
+    """One line per upgrade: the package and the page that says what changed."""
     lines: list[str] = []
 
-    for new in bumps.values():
-        name = Requirement(new).name
+    for new_requirement in upgrades.values():
+        name = Requirement(new_requirement).name
 
         try:
             changelog = find_changelog(pypi.links(name), pypi.latest(name), github)
@@ -108,16 +113,38 @@ def github_headers(token: SecretStr | None) -> dict[str, str]:
     return {"Authorization": f"Bearer {token.get_secret_value()}"}
 
 
+def publish(runner: Runner, settings: Settings, body: str) -> str:
+    """Push the branch, open or update its pull request, and return the link."""
+    save_and_push(runner, Path.cwd())
+
+    timeout = settings.pypi_timeout_seconds
+    headers = github_headers(settings.github_token)
+
+    with httpx.Client(timeout=timeout, headers=headers) as web:
+        return open_or_update(web, settings.github_repository, "Upgrade dependencies", body)
+
+
+def print_time(part: str, started: float) -> None:
+    """Show how many seconds one part of the run took."""
+    seconds = time.perf_counter() - started
+    sys.stderr.write(f"uplock: {part} took {seconds:.1f} s\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     """Console entry point; its return value becomes the process exit code"""
     parser = argparse.ArgumentParser(prog="uplock")
-    parser.add_argument("--dry-run", action="store_true", help="print the bumps, change nothing")
+    parser.add_argument("--dry-run", action="store_true", help="print the upgrades, change nothing")
+    parser.add_argument("--pr", action="store_true", help="open or update a pull request")
     args = parser.parse_args(argv)
 
     try:
         settings = Settings()
     except ValidationError as error:
         sys.stderr.write(f"uplock: bad setting\n{error}\n")
+        return ExitCode.USAGE_ERROR
+
+    if args.pr and not (settings.github_token and settings.github_repository):
+        sys.stderr.write("uplock: --pr needs UPLOCK_GITHUB_TOKEN and UPLOCK_GITHUB_REPOSITORY\n")
         return ExitCode.USAGE_ERROR
 
     text = Path("pyproject.toml").read_text()
@@ -130,49 +157,85 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("uplock: custom uv indexes are not supported\n")
         return ExitCode.USAGE_ERROR
 
+    started = time.perf_counter()
+
     try:
         with httpx.Client(timeout=settings.pypi_timeout_seconds) as client:
-            bumps = plan_file(text, PyPIClient(client))
+            upgrades = plan_file(text, PyPIClient(client))
     except httpx.HTTPError as error:
         sys.stderr.write(f"uplock: cannot reach PyPI: {error}\n")
         return ExitCode.NETWORK_ERROR
 
-    sys.stdout.write(format_bumps(bumps) + "\n")
+    print_time("finding new versions", started)
 
-    if bumps:
+    sys.stdout.write(format_upgrades(upgrades) + "\n")
+
+    if upgrades:
         timeout = settings.pypi_timeout_seconds
         headers = github_headers(settings.github_token)
+
+        started = time.perf_counter()
 
         with (
             httpx.Client(timeout=timeout) as pypi_web,
             httpx.Client(timeout=timeout, headers=headers) as github_web,
         ):
             changelogs = format_changelogs(
-                bumps,
+                upgrades,
                 PyPIClient(pypi_web),
                 GitHubClient(github_web),
                 claude_client(settings.anthropic_api_key),
                 settings,
             )
 
+        print_time("reading changelogs", started)
+
         sys.stdout.write("\nWhat changed:\n" + changelogs + "\n")
 
-    if args.dry_run or not bumps:
+    if args.dry_run or not upgrades:
         return ExitCode.OK
 
     runner = SubprocessRunner(os.environ)
     repo = Path.cwd()
 
+    started = time.perf_counter()
+
     try:
         check_baseline(runner, repo)
-        failed = apply_and_test(runner, repo, bumps)
+        print_time("testing before the upgrade", started)
+
+        started = time.perf_counter()
+        failed = apply_and_test(runner, repo, upgrades)
     except (BaselineError, BranchError) as error:
         sys.stderr.write(f"uplock: {error}\n")
         return ExitCode.USAGE_ERROR
 
+    print_time("upgrading and testing", started)
+
+    succeeded: dict[str, str] = {}
+
+    for old_requirement, new_requirement in upgrades.items():
+        if old_requirement not in failed:
+            succeeded[old_requirement] = new_requirement
+
+    if args.pr and succeeded:
+        failed_text = format_upgrades(failed) if failed else ""
+        body = pr_body(format_upgrades(succeeded), changelogs, failed_text)
+
+        try:
+            link = publish(runner, settings, body)
+        except PushError as error:
+            sys.stderr.write(f"uplock: {error}\n")
+            return ExitCode.USAGE_ERROR
+        except httpx.HTTPError as error:
+            sys.stderr.write(f"uplock: cannot open the pull request: {error}\n")
+            return ExitCode.NETWORK_ERROR
+
+        sys.stdout.write(f"\nPull request: {link}\n")
+
     if failed:
         sys.stderr.write(f"uplock: uv lock or the tests failed on branch {BRANCH}, undid:\n")
-        sys.stderr.write(format_bumps(failed) + "\n")
+        sys.stderr.write(format_upgrades(failed) + "\n")
         return ExitCode.TESTS_FAILED
 
     return ExitCode.OK

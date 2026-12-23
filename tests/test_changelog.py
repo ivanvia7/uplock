@@ -63,8 +63,8 @@ def fake_limit(request: httpx.Request) -> httpx.Response:
 
 def test_rate_limit_becomes_a_note() -> None:
     client = httpx.Client(transport=httpx.MockTransport(fake_limit))
-    bumps = {"rich>=14": "rich>=15.0.0"}
+    upgrades = {"rich>=14": "rich>=15.0.0"}
 
-    result = format_changelogs(bumps, PyPIClient(client), GitHubClient(client), None, Settings())
+    result = format_changelogs(upgrades, PyPIClient(client), GitHubClient(client), None, Settings())
 
     assert result == "rich: skipped: GitHub takes no more requests for now"

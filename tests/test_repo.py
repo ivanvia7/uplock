@@ -9,9 +9,11 @@ from uplock.repo import (
     LOCK,
     TESTS,
     BranchError,
+    PushError,
     SubprocessRunner,
     apply_and_test,
     clean_env,
+    save_and_push,
     start_branch,
 )
 
@@ -78,7 +80,7 @@ def test_start_branch_raises_when_git_fails(tmp_path: Path) -> None:
 SWITCH = ["git", "switch", "-c", BRANCH]
 BEFORE = '[project]\ndependencies = ["httpx>=0.27"]\n'
 AFTER = '[project]\ndependencies = ["httpx>=0.28.1"]\n'
-BUMP = {"httpx>=0.27": "httpx>=0.28.1"}
+UPGRADE = {"httpx>=0.27": "httpx>=0.28.1"}
 
 
 class FakeRunner:
@@ -104,7 +106,7 @@ def test_apply_and_test_skips_tests_when_lock_fails(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text(BEFORE)
     runner = FakeRunner(fail_on=LOCK)
 
-    assert apply_and_test(runner, tmp_path, BUMP) == BUMP
+    assert apply_and_test(runner, tmp_path, UPGRADE) == UPGRADE
     assert runner.commands == [SWITCH, LOCK]
 
 
@@ -113,7 +115,7 @@ def test_apply_and_test_restores_files_when_tests_fail(tmp_path: Path) -> None:
     (tmp_path / "uv.lock").write_text("old lock\n")
     runner = FakeRunner(fail_on=TESTS)
 
-    assert apply_and_test(runner, tmp_path, BUMP) == BUMP
+    assert apply_and_test(runner, tmp_path, UPGRADE) == UPGRADE
     assert (tmp_path / "pyproject.toml").read_text() == BEFORE
     assert (tmp_path / "uv.lock").read_text() == "old lock\n"
 
@@ -129,7 +131,7 @@ def test_apply_and_test_removes_new_lock_when_tests_fail(tmp_path: Path) -> None
     (tmp_path / "pyproject.toml").write_text(BEFORE)
     runner = LockMakingRunner()
 
-    assert apply_and_test(runner, tmp_path, BUMP) == BUMP
+    assert apply_and_test(runner, tmp_path, UPGRADE) == UPGRADE
     assert not (tmp_path / "uv.lock").exists()
 
 
@@ -146,11 +148,11 @@ class BadHttpxRunner:
         return True
 
 
-def test_apply_and_test_undoes_only_the_bad_bump(tmp_path: Path) -> None:
+def test_apply_and_test_undoes_only_the_bad_upgrade(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text(TWO_DEPS)
-    bumps = {"httpx>=0.27": "httpx>=0.28.1", "rich>=13": "rich>=14.1.0"}
+    upgrades = {"httpx>=0.27": "httpx>=0.28.1", "rich>=13": "rich>=14.1.0"}
 
-    assert apply_and_test(BadHttpxRunner(), tmp_path, bumps) == {"httpx>=0.27": "httpx>=0.28.1"}
+    assert apply_and_test(BadHttpxRunner(), tmp_path, upgrades) == {"httpx>=0.27": "httpx>=0.28.1"}
     assert (tmp_path / "pyproject.toml").read_text() == TWO_DEPS.replace("rich>=13", "rich>=14.1.0")
 
 
@@ -183,3 +185,24 @@ def test_demo():
     assert "pytest>=9" in (tmp_path / "pyproject.toml").read_text()
     assert (tmp_path / "uv.lock").exists()
     assert (tmp_path / "ran.txt").exists()
+
+
+def test_save_and_push_runs_three_git_commands(tmp_path: Path) -> None:
+    runner = RecordingRunner(passes=True)
+
+    save_and_push(runner, tmp_path)
+
+    assert runner.calls == [
+        (["git", "add", "pyproject.toml", "uv.lock"], tmp_path),
+        (["git", "commit", "-m", "Upgrade dependencies"], tmp_path),
+        (["git", "push", "--force", "origin", "uplock/upgrade"], tmp_path),
+    ]
+
+
+def test_save_and_push_stops_at_the_first_failure(tmp_path: Path) -> None:
+    runner = RecordingRunner(passes=False)
+
+    with pytest.raises(PushError, match="git add"):
+        save_and_push(runner, tmp_path)
+
+    assert len(runner.calls) == 1
