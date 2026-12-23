@@ -44,7 +44,10 @@ class BranchError(Exception):
 def start_branch(runner: Runner, repo: Path) -> None:
     """Create BRANCH in repo and switch to it; raise BranchError if git refuses."""
     if not runner.run(["git", "switch", "-c", BRANCH], repo):
-        raise BranchError(f"cannot create branch {BRANCH} in {repo}")
+        raise BranchError(
+            f"cannot create branch {BRANCH}; if it is left from an old run, "
+            f"delete it with: git branch -D {BRANCH}"
+        )
 
 
 FILES = ("pyproject.toml", "uv.lock")

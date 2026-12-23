@@ -29,3 +29,34 @@ jobs:
       - run: uv run mypy --strict src tests
       - run: uv run pytest
       - run: uvx zizmor@1.33.1 --offline .
+
+  real-projects:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: fastapi/typer
+            commit: 22c3b597b15ea3d154108adaff709ac3de299fcb
+          - repo: fastapi/fastapi
+            commit: 7cc661ea2f63568045e62e654fb1f5dc7beabc71
+          - repo: encode/starlette
+            commit: a82d6354056b4a4e6454d95868677077b7fbb60d
+          - repo: Kludex/uvicorn
+            commit: 2a9369d442e16d565f51f70d3520dfd7cfcbc87b
+          - repo: pydantic/pydantic-settings
+            commit: 22c76710eeaa2e4777d1ddf2afc0074a0bfdc8c6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: uplock
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.commit }}
+          path: target
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv run --project ../uplock uplock --dry-run
+        working-directory: target

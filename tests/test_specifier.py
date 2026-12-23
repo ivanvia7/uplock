@@ -16,6 +16,7 @@ from uplock.specifier import can_upgrade, upgrade_specifier
         ("httpx!=0.27.1,>=0.27", "httpx!=0.27.1,>=0.28.1"),
         ("httpx<1.0", "httpx<1.0"),
         ("httpx", "httpx"),
+        ("colorama; platform_system == 'Windows'", "colorama; platform_system == 'Windows'"),
     ],
 )
 def test_upgrade_specifier(specifier: str, expected: str) -> None:

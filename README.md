@@ -2,7 +2,7 @@
 
 Upgrade the dependencies of a uv project, relock, run the tests, and open a PR that explains each changelog.
 
-Status: early development, not released. Days 1 to 9 of 11 are done: upgrades, rollback, changelogs, pull request and GitHub Action work.
+Status: early development, not released. Days 1 to 10 of 11 are done: upgrades, rollback, changelogs, pull request and GitHub Action work.
 
 ## Usage
 
@@ -27,6 +27,21 @@ Exit codes:
 - 1: at least one upgrade failed `uv lock` or the tests and was undone
 - 2: bad setting, unsupported project, tests already failing, or a git command failed
 - 3: PyPI or GitHub cannot be reached, or GitHub refused the pull request
+
+## A real run
+
+uplock upgraded 3 of its own packages in 15.5 seconds and ran its 92 tests 4 times:
+
+| Part | Seconds |
+|---|---|
+| find the new versions | 0.7 |
+| read the changelogs | 0.8 |
+| test before the upgrade | 4.5 |
+| upgrade and test, one package at a time | 9.5 |
+
+On every push, CI also runs `uplock --dry-run` on 5 public projects: typer, fastapi, starlette, uvicorn and pydantic-settings.
+
+Not supported yet: uv workspaces and custom package indexes.
 
 ## GitHub Action
 

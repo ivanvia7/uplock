@@ -15,9 +15,11 @@ LOWER_BOUND = re.compile(r"(>=|==|~=)(\s*)([^,;\s]+)")
 
 def upgrade_specifier(specifier: str, new_version: str) -> str:
     """Replace the first >=, == or ~= version with new_version, unless an upper bound forbids it."""
-    upgraded = LOWER_BOUND.sub(
-        lambda match: match.group(1) + match.group(2) + new_version, specifier, count=1
+    package, semicolon, marker = specifier.partition(";")
+    package = LOWER_BOUND.sub(
+        lambda match: match.group(1) + match.group(2) + new_version, package, count=1
     )
+    upgraded = package + semicolon + marker
 
     if new_version not in Requirement(upgraded).specifier:
         return specifier

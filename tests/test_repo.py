@@ -90,7 +90,7 @@ def test_start_branch_switches_to_new_branch(tmp_path: Path) -> None:
 def test_start_branch_raises_when_git_fails(tmp_path: Path) -> None:
     runner = RecordingRunner(passes=False)
 
-    with pytest.raises(BranchError):
+    with pytest.raises(BranchError, match="git branch -D uplock/upgrade"):
         start_branch(runner, tmp_path)
 
 
