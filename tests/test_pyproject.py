@@ -84,6 +84,14 @@ class FakeSource:
         return self.versions[name]
 
 
+def test_unsupported_pins_skip_version_lookup() -> None:
+    notes: list[str] = []
+    pins = ["demo==1.*", "legacy===custom"]
+
+    assert plan_upgrades(pins, set(), FakeSource({}), notes) == {}
+    assert notes == [f"skipping {pin}: unsupported version pin" for pin in pins]
+
+
 def test_plan_upgrades() -> None:
     source = FakeSource({"httpx": "0.28.1", "rich": "13.0", "ruff": "0.5"})
     specifiers = [

@@ -48,7 +48,7 @@ def apply_upgrades(text: str, upgrades: dict[str, str]) -> str:
 
 
 def plan_upgrades(
-    specifiers: list[str], sourced: set[str], source: VersionSource
+    specifiers: list[str], sourced: set[str], source: VersionSource, notes: list[str] | None = None
 ) -> dict[str, str]:
     """Map each specifier that would change to its upgraded form."""
     upgrades: dict[str, str] = {}
@@ -57,20 +57,28 @@ def plan_upgrades(
         if not can_upgrade(specifier, sourced):
             continue
 
-        name = Requirement(specifier).name
-        upgraded = upgrade_specifier(specifier, source.latest(name))
+        requirement = Requirement(specifier)
+        if any(
+            rule.operator == "===" or (rule.operator == "==" and rule.version.endswith(".*"))
+            for rule in requirement.specifier
+        ):
+            if notes is not None:
+                notes.append(f"skipping {specifier}: unsupported version pin")
+            continue
+
+        upgraded = upgrade_specifier(specifier, source.latest(requirement.name))
         if upgraded != specifier:
             upgrades[specifier] = upgraded
 
     return upgrades
 
 
-def plan_file(text: str, source: VersionSource) -> dict[str, str]:
+def plan_file(text: str, source: VersionSource, notes: list[str] | None = None) -> dict[str, str]:
     """Plan the upgrades for one pyproject.toml, given its text."""
     specifiers = read_dependencies(text)
     sourced = read_sources(text)
 
-    return plan_upgrades(specifiers, sourced, source)
+    return plan_upgrades(specifiers, sourced, source, notes)
 
 
 def has_workspace(text: str) -> bool:
@@ -82,10 +90,9 @@ def has_workspace(text: str) -> bool:
     return "workspace" in uv
 
 
-def has_custom_index(text: str) -> bool:
-    """Check for package indexes configured in pyproject.toml."""
+def has_custom_index(text: str, *, standalone: bool = False) -> bool:
+    """Read index settings at the top of uv.toml or under tool.uv in pyproject.toml."""
     document = tomlkit.parse(text)
-    tool = document.get("tool", {})
-    uv = tool.get("uv", {})
+    uv = document if standalone else document.get("tool", {}).get("uv", {})
 
     return "index" in uv or "index-url" in uv or "extra-index-url" in uv

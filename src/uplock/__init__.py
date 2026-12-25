@@ -11,26 +11,38 @@ import httpx
 from anthropic import Anthropic
 from packaging.requirements import Requirement
 from pydantic import SecretStr, ValidationError
+from tomlkit.exceptions import TOMLKitError
 
 from uplock.changelog import GitHubClient, RateLimitError, find_changelog
 from uplock.pull_request import open_or_update, pr_body
 from uplock.pypi import PyPIClient
-from uplock.pyproject import has_custom_index, has_workspace, plan_file
+from uplock.pyproject import apply_upgrades, has_custom_index, has_workspace, plan_file
 from uplock.repo import (
     BRANCH,
     BaselineError,
     BranchError,
+    DirtyFilesError,
     PushError,
     Runner,
     SubprocessRunner,
     apply_and_test,
     check_baseline,
+    check_clean,
+    committed_project,
     save_and_push,
-    start_branch,
 )
-from uplock.result import Result, ResultError, load_result, save_result
+from uplock.result import Result, ResultError, check_originals, load_result, save_result
 from uplock.settings import Settings
 from uplock.summary import SummaryError, summarize
+
+UV_SOURCE_OVERRIDES = (
+    "UV_INDEX",
+    "UV_DEFAULT_INDEX",
+    "UV_INDEX_URL",
+    "UV_EXTRA_INDEX_URL",
+    "UV_FIND_LINKS",
+    "UV_CONFIG_FILE",
+)
 
 
 class ExitCode(IntEnum):
@@ -174,11 +186,17 @@ def open_pull_request(runner: Runner, settings: Settings, result: Result, change
     return ExitCode.OK
 
 
-def publish_saved(path: Path, settings: Settings) -> int:
-    """Open the pull request from a saved result; never run the target's code."""
+def publish_saved(path: Path) -> int:
+    """Validate the handoff but refuse to publish without independent lock verification."""
     try:
         result = load_result(path)
-    except (OSError, ResultError) as error:
+        original = committed_project(Path.cwd())
+        check_originals(result, original)
+        project = Path("pyproject.toml")
+        rebuilt = apply_upgrades(original, result.succeeded).encode()
+        if project.is_symlink() or project.read_bytes() not in (original.encode(), rebuilt):
+            raise ResultError("pyproject.toml contains unrelated changes")
+    except (OSError, ResultError, TOMLKitError, UnicodeError) as error:
         sys.stderr.write(f"uplock: {error}\n")
         return ExitCode.USAGE_ERROR
 
@@ -186,21 +204,8 @@ def publish_saved(path: Path, settings: Settings) -> int:
         sys.stdout.write("Nothing to publish.\n")
         return ExitCode.TESTS_FAILED if result.failed else ExitCode.OK
 
-    changelogs = read_changelogs(result.succeeded, settings)
-    runner = SubprocessRunner(os.environ)
-
-    try:
-        start_branch(runner, Path.cwd())
-    except BranchError as error:
-        sys.stderr.write(f"uplock: {error}\n")
-        return ExitCode.USAGE_ERROR
-
-    exit_code = open_pull_request(runner, settings, result, changelogs)
-
-    if exit_code == ExitCode.OK and result.failed:
-        return ExitCode.TESTS_FAILED
-
-    return exit_code
+    sys.stderr.write("uplock: publishing paused because uv.lock cannot be independently verified\n")
+    return ExitCode.USAGE_ERROR
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -210,7 +215,9 @@ def main(argv: list[str] | None = None) -> int:
     modes.add_argument("--dry-run", action="store_true", help="print the upgrades, change nothing")
     modes.add_argument("--pr", action="store_true", help="open or update a pull request")
     modes.add_argument("--save", type=Path, metavar="FILE", help="test, then save the result")
-    modes.add_argument("--publish", type=Path, metavar="FILE", help="open a PR from the saved file")
+    modes.add_argument(
+        "--publish", type=Path, metavar="FILE", help="validate a saved result (publishing paused)"
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -219,12 +226,17 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"uplock: bad setting\n{error}\n")
         return ExitCode.USAGE_ERROR
 
-    if (args.pr or args.publish) and not (settings.github_token and settings.github_repository):
+    if args.pr and not (settings.github_token and settings.github_repository):
         sys.stderr.write("uplock: a PR needs UPLOCK_GITHUB_TOKEN and UPLOCK_GITHUB_REPOSITORY\n")
         return ExitCode.USAGE_ERROR
 
+    for variable in UV_SOURCE_OVERRIDES:
+        if os.environ.get(variable):
+            sys.stderr.write(f"uplock: cannot verify package sources while {variable} is set\n")
+            return ExitCode.USAGE_ERROR
+
     if args.publish:
-        return publish_saved(args.publish, settings)
+        return publish_saved(args.publish)
 
     text = Path("pyproject.toml").read_text()
 
@@ -232,7 +244,21 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write("uplock: uv workspaces are not supported\n")
         return ExitCode.USAGE_ERROR
 
-    if has_custom_index(text):
+    try:
+        uv_config = Path("uv.toml").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        uv_config = ""
+    except (OSError, UnicodeError):
+        sys.stderr.write("uplock: cannot read uv.toml\n")
+        return ExitCode.USAGE_ERROR
+
+    try:
+        private_index = has_custom_index(uv_config, standalone=True)
+    except TOMLKitError:
+        sys.stderr.write("uplock: invalid uv.toml\n")
+        return ExitCode.USAGE_ERROR
+
+    if private_index or has_custom_index(text):
         sys.stderr.write("uplock: custom uv indexes are not supported\n")
         return ExitCode.USAGE_ERROR
 
@@ -240,7 +266,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with httpx.Client(timeout=settings.pypi_timeout_seconds) as client:
-            upgrades = plan_file(text, PyPIClient(client))
+            notes: list[str] = []
+            upgrades = plan_file(text, PyPIClient(client), notes)
+            for note in notes:
+                sys.stderr.write(f"uplock: {note}\n")
     except httpx.HTTPError as error:
         sys.stderr.write(f"uplock: cannot reach PyPI: {error}\n")
         return ExitCode.NETWORK_ERROR
@@ -265,12 +294,13 @@ def main(argv: list[str] | None = None) -> int:
     started = time.perf_counter()
 
     try:
+        check_clean(runner, repo)
         check_baseline(runner, repo)
         print_time("testing before the upgrade", started)
 
         started = time.perf_counter()
         failed = apply_and_test(runner, repo, upgrades)
-    except (BaselineError, BranchError) as error:
+    except (BaselineError, BranchError, DirtyFilesError) as error:
         sys.stderr.write(f"uplock: {error}\n")
         return ExitCode.USAGE_ERROR
 

@@ -6,12 +6,15 @@ import pytest
 
 from uplock.repo import (
     BRANCH,
+    FILES,
     LOCK,
     TESTS,
     BranchError,
+    DirtyFilesError,
     PushError,
     SubprocessRunner,
     apply_and_test,
+    check_clean,
     clean_env,
     save_and_push,
     start_branch,
@@ -159,6 +162,9 @@ class BadHttpxRunner:
     """Tests fail whenever pyproject.toml asks for the new httpx."""
 
     def run(self, command: list[str], cwd: Path) -> bool:
+        if command == LOCK:
+            (cwd / "uv.lock").write_bytes((cwd / "pyproject.toml").read_bytes())
+
         if command == TESTS:
             return "httpx>=0.28.1" not in (cwd / "pyproject.toml").read_text()
 
@@ -171,6 +177,18 @@ def test_apply_and_test_undoes_only_the_bad_upgrade(tmp_path: Path) -> None:
 
     assert apply_and_test(BadHttpxRunner(), tmp_path, upgrades) == {"httpx>=0.27": "httpx>=0.28.1"}
     assert (tmp_path / "pyproject.toml").read_text() == TWO_DEPS.replace("rich>=13", "rich>=14.1.0")
+
+
+def test_failed_upgrade_keeps_previous_upgrade(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(TWO_DEPS)
+    upgrades = {"rich>=13": "rich>=14.1.0", "httpx>=0.27": "httpx>=0.28.1"}
+
+    failed = apply_and_test(BadHttpxRunner(), tmp_path, upgrades)
+
+    expected = TWO_DEPS.replace("rich>=13", "rich>=14.1.0").encode()
+    assert failed == {"httpx>=0.27": "httpx>=0.28.1"}
+    assert (tmp_path / "pyproject.toml").read_bytes() == expected
+    assert (tmp_path / "uv.lock").read_bytes() == expected
 
 
 @pytest.mark.integration
@@ -211,8 +229,8 @@ def test_save_and_push_runs_three_git_commands(tmp_path: Path) -> None:
 
     assert runner.calls == [
         (["git", "add", "pyproject.toml", "uv.lock"], tmp_path),
-        (["git", "commit", "-m", "Upgrade dependencies"], tmp_path),
-        (["git", "push", "--force", "origin", "uplock/upgrade"], tmp_path),
+        (["git", "commit", "-m", "Upgrade dependencies", "--", *FILES], tmp_path),
+        (["git", "push", "--force-with-lease", "origin", "uplock/upgrade"], tmp_path),
     ]
 
 
@@ -223,3 +241,73 @@ def test_save_and_push_stops_at_the_first_failure(tmp_path: Path) -> None:
         save_and_push(runner, tmp_path)
 
     assert len(runner.calls) == 1
+
+
+def configure_test_author(runner: SubprocessRunner, repo: Path) -> None:
+    assert runner.run(["git", "config", "--local", "user.name", "Test"], repo)
+    assert runner.run(["git", "config", "--local", "user.email", "test@example.com"], repo)
+
+
+@pytest.mark.integration
+def test_save_and_push_leaves_staged_notes_alone(tmp_path: Path) -> None:
+    runner = SubprocessRunner(os.environ)
+    repo = tmp_path / "repo"
+
+    assert runner.run(["git", "init", "--bare", "remote.git"], tmp_path)
+    assert runner.run(["git", "clone", "remote.git", "repo"], tmp_path)
+    configure_test_author(runner, repo)
+    start_branch(runner, repo)
+
+    (repo / "pyproject.toml").write_text(BEFORE)
+    (repo / "uv.lock").write_text("new lock\n")
+    (repo / "notes.txt").write_text("my private notes\n")
+    assert runner.run(["git", "add", "notes.txt"], repo)
+
+    save_and_push(runner, repo)
+
+    assert not runner.run(["git", "cat-file", "-e", "HEAD:notes.txt"], repo)
+
+
+def test_check_clean_raises_on_uncommitted_changes(tmp_path: Path) -> None:
+    runner = RecordingRunner(passes=False)
+
+    with pytest.raises(DirtyFilesError, match="commit or stash"):
+        check_clean(runner, tmp_path)
+
+
+@pytest.mark.integration
+def test_push_protects_other_writer(tmp_path: Path) -> None:
+    runner = SubprocessRunner(os.environ)
+    repo = tmp_path / "repo"
+    other = tmp_path / "other"
+
+    assert runner.run(["git", "init", "--bare", "remote.git"], tmp_path)
+
+    for folder in (repo, other):
+        assert runner.run(["git", "clone", "remote.git", folder.name], tmp_path)
+        configure_test_author(runner, folder)
+        start_branch(runner, folder)
+        (folder / "pyproject.toml").write_text("[project]\n")
+        (folder / "uv.lock").write_text(folder.name)
+
+    save_and_push(runner, repo)
+
+    with pytest.raises(PushError, match="git push"):
+        save_and_push(runner, other)
+
+
+class InterruptedRunner(FakeRunner):
+    def run(self, command: list[str], cwd: Path) -> bool:
+        if command == LOCK:
+            raise KeyboardInterrupt
+
+        return True
+
+
+def test_interrupt_restores_files(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(BEFORE)
+
+    with pytest.raises(KeyboardInterrupt):
+        apply_and_test(InterruptedRunner(), tmp_path, UPGRADE)
+
+    assert (tmp_path / "pyproject.toml").read_text() == BEFORE

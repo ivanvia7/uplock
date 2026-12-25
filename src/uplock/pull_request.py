@@ -10,7 +10,8 @@ def pr_body(upgraded: str, changelogs: str, failed: str) -> str:
     parts = [
         "## Upgraded",
         f"```text\n{upgraded}\n```",
-        "## What changed",
+        "## Release notes (latest release only)",
+        "If you skipped versions, check the intervening releases for breaking changes.",
         changelogs,
     ]
 

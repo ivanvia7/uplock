@@ -12,6 +12,7 @@ jobs:
     # Linux only while the repo is private: macOS uses private Actions minutes 10x faster.
     # Add macos-latest to the matrix when the repo goes public.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -28,10 +29,13 @@ jobs:
       - run: uv run ruff check .
       - run: uv run mypy --strict src tests
       - run: uv run pytest
+      - name: Run integration tests with real Git and uv
+        run: uv run --locked pytest -m integration --no-cov
       - run: uvx zizmor@1.33.1 --offline .
 
   real-projects:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

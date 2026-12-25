@@ -4,24 +4,49 @@ import re
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 # Finds the version to upgrade, in three groups. In "httpx >= 0.27,<1.0":
 #   group 1  (>=|==|~=)   the operator: >=, == or ~=           -> ">="
 #   group 2  (\s*)        any spaces after it, kept as they are -> " "
-#   group 3  ([^,;\s]+)   the version: runs until , ; or space  -> "0.27"
-# Only group 3 gets replaced, so ",<1.0" and any "; marker" stay untouched.
-LOWER_BOUND = re.compile(r"(>=|==|~=)(\s*)([^,;\s]+)")
+#   group 3  ([^,;)\s]+)  the version: stop before a closing parenthesis too
+# Keep trailing constraints and any environment marker untouched.
+LOWER_BOUND = re.compile(r"(>=|==|~=)(\s*)([^,;)\s]+)")
 
 
 def upgrade_specifier(specifier: str, new_version: str) -> str:
-    """Replace the first >=, == or ~= version with new_version, unless an upper bound forbids it."""
+    """Raise the first >=, == or ~= version only when the other constraints allow it."""
     package, semicolon, marker = specifier.partition(";")
-    package = LOWER_BOUND.sub(
-        lambda match: match.group(1) + match.group(2) + new_version, package, count=1
-    )
+    match = LOWER_BOUND.search(package)
+    if match is None:
+        return specifier
+
+    try:
+        current = Version(match.group(3))
+        candidate = Version(new_version)
+        if candidate <= current:
+            return specifier
+    except InvalidVersion:
+        return specifier
+
+    operator, spacing, _ = match.groups()
+    if operator == "~=":
+        if candidate not in Requirement(specifier).specifier or candidate.local is not None:
+            return specifier
+
+        # Changing the number of version parts changes the implicit upper bound of ~=.
+        if len(current.release) != len(candidate.release):
+            prefix = list(current.release[:-1])
+            prefix[-1] += 1
+            epoch = f"{current.epoch}!" if current.epoch else ""
+            upper = epoch + ".".join(map(str, prefix))
+            operator = ">="
+            new_version = f"{new_version},<{upper}"
+
+    package = package[: match.start()] + operator + spacing + new_version + package[match.end() :]
     upgraded = package + semicolon + marker
 
-    if new_version not in Requirement(upgraded).specifier:
+    if candidate not in Requirement(upgraded).specifier:
         return specifier
 
     return upgraded

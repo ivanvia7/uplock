@@ -44,6 +44,14 @@ def test_body_without_failures_has_no_failed_part() -> None:
     assert "Not upgraded" not in body
 
 
+def test_body_labels_latest_release_only() -> None:
+    notes = "httpx: https://example.com/releases/0.28.1"
+    body = pr_body("httpx>=0.27 -> httpx>=0.28.1", notes, "")
+
+    assert body.index("## Release notes (latest release only)") < body.index(notes)
+    assert "check the intervening releases for breaking changes" in body
+
+
 def test_body_shows_failed_upgrades() -> None:
     body = pr_body("", "", "rich>=13 -> rich>=14.1.0")
 

@@ -1,5 +1,6 @@
-"""Everything uplock does inside the target repo: branch, write, relock, test, with no secrets."""
+"""Branch, write, relock and test inside the target repository."""
 
+import os
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
@@ -11,7 +12,7 @@ KEEP = ("PATH", "HOME")
 
 
 def clean_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """Copy only PATH and HOME, so the target's tests never see a token or key."""
+    """Limit inherited variables to PATH and HOME. Commands still run as the same user."""
     return {name: environ[name] for name in KEEP if name in environ}
 
 
@@ -35,6 +36,21 @@ class SubprocessRunner:
 
 
 BRANCH = "uplock/upgrade"
+
+
+def committed_project(repo: Path) -> str:
+    """Read the committed manifest even when the test job replaced the working copy."""
+    result = subprocess.run(
+        ["git", "cat-file", "blob", "HEAD:./pyproject.toml"],  # noqa: S607
+        cwd=repo,
+        env=clean_env(os.environ),
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        raise OSError("cannot read pyproject.toml from Git HEAD")
+
+    return result.stdout.decode("utf-8")
 
 
 class BranchError(Exception):
@@ -75,25 +91,46 @@ LOCK = ["uv", "lock"]
 TESTS = ["uv", "run", "pytest"]
 
 
+class DirtyFilesError(Exception):
+    """The user's own changes in FILES are not committed, so uplock must not touch them."""
+
+
+def check_clean(runner: Runner, repo: Path) -> None:
+    """Raise DirtyFilesError when pyproject.toml or uv.lock differs from the last commit."""
+    if not runner.run(["git", "diff", "--quiet", "HEAD", "--", *FILES], repo):
+        raise DirtyFilesError("commit or stash your changes in pyproject.toml and uv.lock first")
+
+
 class BaselineError(Exception):
     """The repo's tests fail before any upgrade, so uplock cannot judge a upgrade."""
 
 
 def check_baseline(runner: Runner, repo: Path) -> None:
-    """Run the tests on the untouched repo; raise BaselineError if they are not green."""
-    if not runner.run(TESTS, repo):
-        raise BaselineError("tests must pass before upgrading; no tests counts as not passing")
+    """Run the original tests and undo any changes to the dependency files."""
+    saved = snapshot(repo)
+
+    try:
+        if not runner.run(TESTS, repo):
+            raise BaselineError("tests must pass before upgrading; no tests counts as not passing")
+    finally:
+        restore(repo, saved)
 
 
 def try_upgrade(runner: Runner, repo: Path, old_requirement: str, new_requirement: str) -> bool:
     """Write one upgrade; keep it when uv lock and the tests pass, else put the files back."""
     saved = snapshot(repo)
 
-    pyproject = repo / "pyproject.toml"
-    pyproject.write_text(apply_upgrades(pyproject.read_text(), {old_requirement: new_requirement}))
+    try:
+        pyproject = repo / "pyproject.toml"
+        pyproject.write_text(
+            apply_upgrades(pyproject.read_text(), {old_requirement: new_requirement})
+        )
 
-    if runner.run(LOCK, repo) and runner.run(TESTS, repo):
-        return True
+        if runner.run(LOCK, repo) and runner.run(TESTS, repo):
+            return True
+    except BaseException:
+        restore(repo, saved)
+        raise
 
     restore(repo, saved)
     return False
@@ -119,8 +156,8 @@ def save_and_push(runner: Runner, repo: Path) -> None:
     """Commit the two changed files and push BRANCH, replacing its old version."""
     commands = [
         ["git", "add", *FILES],
-        ["git", "commit", "-m", "Upgrade dependencies"],
-        ["git", "push", "--force", "origin", BRANCH],
+        ["git", "commit", "-m", "Upgrade dependencies", "--", *FILES],
+        ["git", "push", "--force-with-lease", "origin", BRANCH],
     ]
 
     for command in commands:

@@ -4,8 +4,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from uplock import ExitCode, format_upgrades, main
-from uplock.repo import TESTS
+from uplock import UV_SOURCE_OVERRIDES, ExitCode, format_upgrades, main
+from uplock.repo import TESTS, SubprocessRunner
 from uplock.result import Result, load_result, save_result
 
 LOCAL_ONLY = """
@@ -15,6 +15,12 @@ dependencies = ["mylib>=1"]
 [tool.uv.sources]
 mylib = { path = "../mylib" }
 """
+
+
+@pytest.fixture(autouse=True)
+def clear_source_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    for variable in UV_SOURCE_OVERRIDES:
+        monkeypatch.delenv(variable, raising=False)
 
 
 def test_bad_setting_exit_2(
@@ -81,6 +87,21 @@ class FixedClient:
         return {}
 
 
+def test_dry_run_explains_skipped_pin_and_upgrades_parenthesized_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = '[project]\ndependencies = ["httpx (>=0.27)", "demo==0.27.*"]\n'
+    (tmp_path / "pyproject.toml").write_text(project)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("uplock.PyPIClient", FixedClient)
+
+    assert main(["--dry-run"]) == ExitCode.OK
+    captured = capsys.readouterr()
+    assert "httpx (>=0.27) -> httpx (>=0.28.1)" in captured.out
+    assert "skipping demo==0.27.*: unsupported version pin" in captured.err
+    assert (tmp_path / "pyproject.toml").read_text() == project
+
+
 class FailingTestsRunner:
     """Tests fail only after upgrading httpx."""
 
@@ -122,8 +143,10 @@ def test_format_no_upgrades() -> None:
 
 class BrokenBaselineRunner(FailingTestsRunner):
     def run(self, command: list[str], cwd: Path) -> bool:
-        assert command == TESTS
-        return False
+        if command == TESTS:
+            (cwd / "uv.lock").write_text("new lock\n")
+
+        return command != TESTS
 
 
 def test_broken_baseline_exit_2(
@@ -137,6 +160,30 @@ def test_broken_baseline_exit_2(
 
     assert main([]) == ExitCode.USAGE_ERROR
     assert "tests must pass before upgrading" in capsys.readouterr().err
+    assert not (tmp_path / "uv.lock").exists()
+
+
+@pytest.fixture
+def index_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    calls: list[str] = []
+
+    class RecordingClient(FixedClient):
+        def latest(self, name: str) -> str:
+            calls.append(name)
+            return super().latest(name)
+
+    monkeypatch.setattr("uplock.PyPIClient", RecordingClient)
+    return calls
+
+
+def test_dry_run_records_public_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, index_calls: list[str]
+) -> None:
+    (tmp_path / "pyproject.toml").write_text('[project]\ndependencies = ["httpx>=0.28.1"]\n')
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["--dry-run"]) == ExitCode.OK
+    assert index_calls == ["httpx"]
 
 
 @pytest.mark.parametrize(
@@ -154,14 +201,88 @@ def test_custom_index_exit_2_before_lookup(
     capsys: pytest.CaptureFixture[str],
     index_config: str,
     argv: list[str],
+    index_calls: list[str],
 ) -> None:
     project = '[project]\ndependencies = ["internal-package>=1"]\n'
     (tmp_path / "pyproject.toml").write_text(project + index_config)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("uplock.PyPIClient", BrokenClient)
 
     assert main(argv) == ExitCode.USAGE_ERROR
+    assert index_calls == []
     assert "custom uv indexes are not supported" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [[], ["--dry-run"]])
+@pytest.mark.parametrize(
+    "config",
+    [
+        '[[index]]\nurl = "https://packages.example/simple"\n',
+        'index-url = "https://packages.example/simple"\n',
+        'extra-index-url = ["https://packages.example/simple"]\n',
+        "[[index",
+    ],
+)
+def test_uv_toml_blocks_private_lookup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    index_calls: list[str],
+    argv: list[str],
+    config: str,
+) -> None:
+    project = '[project]\ndependencies = ["internal-package>=1"]\n'
+    (tmp_path / "pyproject.toml").write_text(project)
+    (tmp_path / "uv.toml").write_text(config)
+    monkeypatch.chdir(tmp_path)
+
+    exit_code = main(argv)
+
+    assert index_calls == []
+    assert exit_code == ExitCode.USAGE_ERROR
+
+
+@pytest.mark.parametrize("argv", [[], ["--dry-run"]])
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "UV_INDEX",
+        "UV_DEFAULT_INDEX",
+        "UV_INDEX_URL",
+        "UV_EXTRA_INDEX_URL",
+        "UV_FIND_LINKS",
+        "UV_CONFIG_FILE",
+    ],
+)
+def test_index_environment_blocks_lookup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    index_calls: list[str],
+    capsys: pytest.CaptureFixture[str],
+    variable: str,
+    argv: list[str],
+) -> None:
+    (tmp_path / "pyproject.toml").write_text('[project]\ndependencies = ["internal-package>=1"]\n')
+    monkeypatch.chdir(tmp_path)
+    value = "private.toml" if variable == "UV_CONFIG_FILE" else "https://packages.example/simple"
+    monkeypatch.setenv(variable, value)
+
+    exit_code = main(argv)
+
+    assert index_calls == []
+    assert exit_code == ExitCode.USAGE_ERROR
+    error = capsys.readouterr().err
+    assert variable in error
+    assert value not in error
+
+
+def test_uv_toml_without_index_allows_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, index_calls: list[str]
+) -> None:
+    (tmp_path / "pyproject.toml").write_text('[project]\ndependencies = ["httpx>=0.28.1"]\n')
+    (tmp_path / "uv.toml").write_text("offline = false\n")
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["--dry-run"]) == ExitCode.OK
+    assert index_calls == ["httpx"]
 
 
 def test_pr_without_settings_exit_2(
@@ -243,33 +364,119 @@ def test_save_with_nothing_to_upgrade(tmp_path: Path, monkeypatch: pytest.Monkey
     assert load_result(tmp_path / "result.json") == Result(succeeded={}, failed={})
 
 
-class GitOnlyRunner(FailingTestsRunner):
-    def run(self, command: list[str], cwd: Path) -> bool:
-        assert command[0] == "git"
-        return True
-
-
-@pytest.mark.parametrize(
-    ("failed", "exit_code"),
-    [
-        ({}, ExitCode.OK),
-        ({"rich>=13": "rich>=14.1.0"}, ExitCode.TESTS_FAILED),
-    ],
-)
-def test_publish_opens_the_pr_and_runs_only_git(
+@pytest.mark.parametrize("lock_contents", [None, "unchanged lock", "updated lock"])
+def test_publish_holds_unverified_upgrades(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    failed: dict[str, str],
-    exit_code: ExitCode,
+    lock_contents: str | None,
 ) -> None:
     prepare_pr_run(tmp_path, monkeypatch)
-    monkeypatch.setattr("uplock.SubprocessRunner", GitOnlyRunner)
-    result = Result(succeeded={"httpx>=0.27": "httpx>=0.28.1"}, failed=failed)
+    monkeypatch.setattr("uplock.SubprocessRunner", lambda *_: pytest.fail("unexpected Git write"))
+    monkeypatch.setattr("uplock.read_changelogs", lambda *_: pytest.fail("unexpected lookup"))
+    original = '[project]\ndependencies = ["httpx>=0.27", "rich>=13"]\n'
+    project = tmp_path / "pyproject.toml"
+    project.write_text(original)
+    monkeypatch.setattr("uplock.committed_project", lambda repo: original)
+    if lock_contents is not None:
+        (tmp_path / "uv.lock").write_text(lock_contents)
+    result = Result(succeeded={"httpx>=0.27": "httpx>=0.28.1"}, failed={"rich>=13": "rich>=14"})
     save_result(tmp_path / "result.json", result)
 
-    assert main(["--publish", "result.json"]) == exit_code
-    assert "Pull request: https://github.com/me/app/pull/1" in capsys.readouterr().out
+    assert main(["--publish", "result.json"]) == ExitCode.USAGE_ERROR
+    assert "uv.lock cannot be independently verified" in capsys.readouterr().err
+    assert project.read_text() == original
+
+
+def commit_project(tmp_path: Path) -> None:
+    runner = SubprocessRunner({})
+    assert runner.run(["git", "init"], tmp_path)
+    assert runner.run(["git", "add", "pyproject.toml", "uv.lock"], tmp_path)
+    assert runner.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "original",
+        ],
+        tmp_path,
+    )
+
+
+@pytest.mark.integration
+def test_publish_refuses_unrelated_lock_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepare_pr_run(tmp_path, monkeypatch)
+    project = '[project]\ndependencies = ["httpx>=0.27", "rich>=13"]\n'
+    (tmp_path / "pyproject.toml").write_text(project)
+    lock = tmp_path / "uv.lock"
+    original = (
+        'version = 1\n[[package]]\nname = "httpx"\nversion = "0.27.0"\n'
+        '[[package]]\nname = "rich"\nversion = "13.9.4"\n'
+    )
+    lock.write_text(original)
+    commit_project(tmp_path)
+
+    expected = original.replace("0.27.0", "0.28.1")
+    lock.write_text(expected.replace("13.9.4", "14.1.0"))
+    result = Result(succeeded={"httpx>=0.27": "httpx>=0.28.1"}, failed={})
+    save_result(tmp_path / "result.json", result)
+    monkeypatch.setattr("uplock.SubprocessRunner", lambda *_: pytest.fail("unexpected Git write"))
+    monkeypatch.setattr("uplock.read_changelogs", lambda *_: pytest.fail("unexpected lookup"))
+    monkeypatch.setattr(
+        "uplock.save_and_push", lambda *_: pytest.fail("unverified lock reached push")
+    )
+
+    assert main(["--publish", "result.json"]) == ExitCode.USAGE_ERROR
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("section", ["succeeded", "failed"])
+@pytest.mark.parametrize("original", ["rich>=13", "httpx>=0.26"])
+def test_publish_checks_git_before_changelogs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    section: str,
+    original: str,
+) -> None:
+    prepare_pr_run(tmp_path, monkeypatch)
+    (tmp_path / "uv.lock").touch()
+    commit_project(tmp_path)
+    (tmp_path / "pyproject.toml").write_text(f'[project]\ndependencies = ["{original}"]\n')
+    result = Result(succeeded={}, failed={})
+    upgrades = result.succeeded if section == "succeeded" else result.failed
+    upgrades[original] = "rich>=14" if original.startswith("rich") else "httpx>=0.28"
+    save_result(tmp_path / "result.json", result)
+    monkeypatch.setattr("uplock.read_changelogs", lambda *_: pytest.fail("unexpected lookup"))
+    monkeypatch.setattr("uplock.SubprocessRunner", lambda *_: pytest.fail("unexpected Git write"))
+
+    assert main(["--publish", "result.json"]) == ExitCode.USAGE_ERROR
+    assert "does not match pyproject.toml in Git HEAD" in capsys.readouterr().err
+
+
+def test_publish_refuses_unrelated_manifest_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepare_pr_run(tmp_path, monkeypatch)
+    project = tmp_path / "pyproject.toml"
+    original = project.read_text()
+    monkeypatch.setattr("uplock.committed_project", lambda repo: original)
+    monkeypatch.setattr("uplock.read_changelogs", lambda *_: pytest.fail("unexpected lookup"))
+    monkeypatch.setattr("uplock.SubprocessRunner", lambda *_: pytest.fail("unexpected Git write"))
+    edited = original + 'description = "local edit"\n'
+    project.write_text(edited)
+    save_result(
+        tmp_path / "result.json", Result(succeeded={"httpx>=0.27": "httpx>=0.28"}, failed={})
+    )
+
+    assert main(["--publish", "result.json"]) == ExitCode.USAGE_ERROR
+    assert project.read_text() == edited
 
 
 def test_publish_without_a_file_exit_2(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
