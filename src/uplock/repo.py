@@ -97,7 +97,15 @@ class DirtyFilesError(Exception):
 
 def check_clean(runner: Runner, repo: Path) -> None:
     """Raise DirtyFilesError when pyproject.toml or uv.lock differs from the last commit."""
-    if not runner.run(["git", "diff", "--quiet", "HEAD", "--", *FILES], repo):
+    # A working copy can match HEAD while the index contains a different edit.
+    checks = [
+        ["git", "diff", "--cached", "--quiet", "HEAD", "--", *FILES],
+        ["git", "diff", "--quiet", "--", *FILES],
+    ]
+    existing = [name for name in FILES if (repo / name).exists()]
+    if existing:
+        checks.append(["git", "ls-files", "--error-unmatch", "--", *existing])
+    if not all(runner.run(command, repo) for command in checks):
         raise DirtyFilesError("commit or stash your changes in pyproject.toml and uv.lock first")
 
 

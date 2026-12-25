@@ -238,9 +238,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.publish:
         return publish_saved(args.publish)
 
-    text = Path("pyproject.toml").read_text()
+    try:
+        text = Path("pyproject.toml").read_text(encoding="utf-8")
+        workspace = has_workspace(text)
+    except (OSError, UnicodeError):
+        sys.stderr.write("uplock: cannot read pyproject.toml in the current directory\n")
+        return ExitCode.USAGE_ERROR
+    except TOMLKitError:
+        sys.stderr.write("uplock: invalid TOML in pyproject.toml\n")
+        return ExitCode.USAGE_ERROR
 
-    if has_workspace(text):
+    if workspace:
         sys.stderr.write("uplock: uv workspaces are not supported\n")
         return ExitCode.USAGE_ERROR
 

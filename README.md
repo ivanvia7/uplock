@@ -1,13 +1,49 @@
 # uplock
 
-Upgrade the dependencies of a uv project, relock, run the tests, and open a PR that explains each changelog.
+Upgrade a uv project one dependency at a time. Uplock runs pytest before it starts and after each change. If a lock or test fails, it restores the last passing `pyproject.toml` and `uv.lock`, then tries the next upgrade.
 
-Status: early development, not released. Days 1 to 10 of 11 are done: upgrades, rollback, changelogs, pull request and GitHub Action work.
+**Status** · Pre-release. The CLI works locally. The GitHub Action produces a report. Automated publishing is paused.
 
-## Usage
+## What happens when one upgrade fails?
+
+Suppose Rich passes and the next upgrade breaks a test. You keep the Rich upgrade on `uplock/upgrade`. Here is the report from that example with a simulated httpx failure.
+
+```json
+{
+  "succeeded": {"rich>=13": "rich>=14.1.0"},
+  "failed": {"httpx>=0.27": "httpx>=0.28.1"}
+}
+```
+
+Only the two dependency files are restored. Changes made by tests elsewhere in the working tree or environment can persist. Review the diff before merging.
+
+## Quickstart from source
+
+You need Python 3.11 or later, Git and [uv](https://docs.astral.sh/uv/). Start with a trusted Git project that uses pytest and public PyPI packages. Run these commands in a shell without Uplock credentials.
+
+```sh
+git clone https://github.com/ivanvia7/uplock.git
+cd uplock
+uv sync --locked
+uv run --locked uplock --dry-run
+```
+
+That previews Uplock’s own dependencies. To try another project, keep the same shell and run the installed CLI from the target directory.
+
+```sh
+UPLOCK="$PWD/.venv/bin/uplock"
+cd /path/to/your/project
+"$UPLOCK" --dry-run
+```
+
+Preview leaves the project files alone. It sends package names to PyPI and can fetch changelogs from GitHub. Read [package sources and privacy](#package-sources-and-privacy) before using it with other projects.
+
+## Running upgrades
+
+Use the CLI from your activated environment or substitute `"$UPLOCK"` for `uplock` below. Commit the dependency files first, including any existing lockfile. Start from the branch you want to upgrade. If `uplock/upgrade` already exists, review its work before starting another run.
 
 > [!WARNING]
-> **Run `uplock --pr` only in repositories whose code and tests you trust.**
+> **Use trusted repositories for every mode that runs tests.**
 > Uplock holds your GitHub write token and any configured Anthropic key while it runs the project's tests.
 > It passes only `PATH` and `HOME` to test commands, but they still run as your user.
 > Depending on your system, malicious code could read credentials from the parent process or files in your home directory.
@@ -37,7 +73,7 @@ uplock --publish result.json  # validate only; publishing is paused
 | 2 | Uplock stopped because of a configuration, project, Git or validation error, failing baseline tests, or the publishing pause. |
 | 3 | A PyPI lookup or GitHub pull request failed. |
 
-For example, if the original tests pass but the `httpx` upgrade breaks them, `uplock` exits with 1. Running `uplock --save result.json` in the same scenario exits with 0 and writes this report.
+For a single upgrade, if the original tests pass but the `httpx` upgrade breaks them, `uplock` exits with 1. Running `uplock --save result.json` in the same scenario exits with 0 and writes this report.
 
 ```json
 {
@@ -47,6 +83,10 @@ For example, if the original tests pass but the `httpx` upgrade breaks them, `up
 ```
 
 In CI, check the exit code first. After a successful save, inspect `failed` for upgrades that were rolled back. If both objects are empty, there was nothing to upgrade.
+
+## Which dependencies are considered?
+
+Uplock checks project dependencies, optional dependencies and dependency groups. It considers the latest PyPI version for requirements with `>=`, `==` or `~=`. If that version falls outside the remaining bounds, Uplock skips the change. It does not search older releases for a match. Wildcard and arbitrary pins are skipped. A passing run covers only the tests and environment you used.
 
 ## Package sources and privacy
 
@@ -72,7 +112,7 @@ Automated publishing is paused. The test job cannot independently prove that its
 
 ## A real run
 
-uplock upgraded 3 of its own packages in 15.5 seconds and ran its 92 tests 4 times:
+In an earlier run, Uplock upgraded 3 of its own packages in 15.5 seconds and ran its 92 tests 4 times:
 
 | Part | Seconds |
 |---|---|
@@ -84,6 +124,8 @@ uplock upgraded 3 of its own packages in 15.5 seconds and ran its 92 tests 4 tim
 On every push, CI also runs `uplock --dry-run` on 5 public projects: typer, fastapi, starlette, uvicorn and pydantic-settings.
 
 ## GitHub Action
+
+Use this example only where the workflow can access the repository. The example tracks the development branch. Pin a reviewed commit before relying on it in CI.
 
 ```yaml
 on:
@@ -112,6 +154,16 @@ The read-only test job uploads `result.json` for review. It does not publish cha
 ## Develop
 
 ```sh
-uv sync
-uv run ruff format --check . && uv run ruff check . && uv run mypy --strict src tests && uv run pytest
+uv sync --locked
+uv run --locked ruff format --check .
+uv run --locked ruff check .
+uv run --locked mypy --strict src tests
+uv run --locked pytest
+uv run --locked pytest -m integration --no-cov
 ```
+
+## Feedback and contributions
+
+Tried the preview? Tell us which upgrade you expected and what you saw. See [Contributing](CONTRIBUTING.md) for reproduction steps and [Security](SECURITY.md) for sensitive reports.
+
+[Changelog](CHANGELOG.md) · [MIT license](LICENSE)

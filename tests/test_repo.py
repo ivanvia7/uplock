@@ -311,3 +311,26 @@ def test_interrupt_restores_files(tmp_path: Path) -> None:
         apply_and_test(InterruptedRunner(), tmp_path, UPGRADE)
 
     assert (tmp_path / "pyproject.toml").read_text() == BEFORE
+
+
+@pytest.mark.integration
+def test_check_clean_protects_local_dependency_files(tmp_path: Path) -> None:
+    runner = SubprocessRunner(os.environ)
+    assert runner.run(["git", "init"], tmp_path)
+    configure_test_author(runner, tmp_path)
+    project = tmp_path / "pyproject.toml"
+    project.write_text(BEFORE)
+    assert runner.run(["git", "add", "pyproject.toml"], tmp_path)
+    assert runner.run(["git", "commit", "-m", "baseline"], tmp_path)
+    check_clean(runner, tmp_path)
+
+    project.write_text("staged change")
+    assert runner.run(["git", "add", "pyproject.toml"], tmp_path)
+    project.write_text(BEFORE)
+    with pytest.raises(DirtyFilesError):
+        check_clean(runner, tmp_path)
+
+    assert runner.run(["git", "add", "pyproject.toml"], tmp_path)
+    (tmp_path / "uv.lock").write_text("local only")
+    with pytest.raises(DirtyFilesError):
+        check_clean(runner, tmp_path)

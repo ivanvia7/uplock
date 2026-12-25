@@ -483,3 +483,17 @@ def test_publish_without_a_file_exit_2(tmp_path: Path, monkeypatch: pytest.Monke
     prepare_pr_run(tmp_path, monkeypatch)
 
     assert main(["--publish", "result.json"]) == ExitCode.USAGE_ERROR
+
+
+@pytest.mark.parametrize("data", [None, b"[project", b"\xff"])
+def test_bad_manifest_exits_cleanly(
+    data: bytes | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    if data is not None:
+        (tmp_path / "pyproject.toml").write_bytes(data)
+    assert main(["--dry-run"]) == ExitCode.USAGE_ERROR
+    assert "pyproject.toml" in capsys.readouterr().err
