@@ -1,5 +1,7 @@
 # uplock
 
+[![CI](https://github.com/ivanvia7/uplock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ivanvia7/uplock/actions/workflows/ci.yml)
+
 Upgrade a uv project one dependency at a time. Uplock runs pytest before it starts and after each change. If a lock or test fails, it restores the last passing `pyproject.toml` and `uv.lock`, then tries the next upgrade.
 
 **Status** · Pre-release. The CLI works locally. The GitHub Action produces a report. Automated publishing is paused.
@@ -60,6 +62,8 @@ uplock --save result.json     # upgrade and test, then save the result; needs no
 uplock --publish result.json  # validate only; publishing is paused
 ```
 
+Choose a new report filename for each `--save` run. The directory must exist. Uplock refuses existing files, symlinks, and the names `pyproject.toml` and `uv.lock`. If a file appears at that path during the run, Uplock preserves it and exits with code 2. Review the upgrade branch for changes in that case.
+
 `--pr` needs `UPLOCK_GITHUB_TOKEN` and `UPLOCK_GITHUB_REPOSITORY` (`owner/name`).
 
 `UPLOCK_ANTHROPIC_API_KEY` is optional. With it, changelog text is sent to Anthropic and Claude explains each one. Without it, uplock prints only the links.
@@ -70,7 +74,7 @@ uplock --publish result.json  # validate only; publishing is paused
 |---|---|
 | 0 | The command completed. With `--save`, this means uplock wrote the report, even if every upgrade failed. |
 | 1 | In normal or `--pr` mode, uplock undid at least one upgrade after `uv lock` or tests failed. A failed-only saved result also returns 1 with `--publish`. |
-| 2 | Uplock stopped because of a configuration, project, Git or validation error, failing baseline tests, or the publishing pause. |
+| 2 | Uplock stopped because of a configuration, project, Git, report file or validation error, failing baseline tests, or the publishing pause. |
 | 3 | A PyPI lookup or GitHub pull request failed. |
 
 For a single upgrade, if the original tests pass but the `httpx` upgrade breaks them, `uplock` exits with 1. Running `uplock --save result.json` in the same scenario exits with 0 and writes this report.
@@ -144,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: ivanvia7/uplock@main
+      - uses: ivanvia7/uplock@9fad1830fbf7c1c3c7967404082dd8fba2c6ce3e
         with:
           mode: test
 ```

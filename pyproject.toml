@@ -17,6 +17,11 @@ dependencies = [
     "tomlkit>=0.15.3",
 ]
 
+[project.urls]
+Repository = "https://github.com/ivanvia7/uplock"
+Issues = "https://github.com/ivanvia7/uplock/issues"
+Changelog = "https://github.com/ivanvia7/uplock/blob/main/CHANGELOG.md"
+
 [project.scripts]
 uplock = "uplock:main"
 
