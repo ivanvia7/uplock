@@ -4,16 +4,18 @@
 
 Upgrade a uv project one dependency at a time. Uplock runs pytest before it starts and after each change. If a lock or test fails, it restores the last passing `pyproject.toml` and `uv.lock`, then tries the next upgrade.
 
+![Uplock keeps the Rich upgrade and restores httpx after a deliberately failing test.](docs/uplock-demo.gif)
+
 The CLI can open a pull request from a trusted local project. The GitHub Action only produces a report. Publishing dependency changes from that report is paused.
 
 ## What happens when one upgrade fails?
 
-Suppose Rich passes and the next upgrade breaks a test. You keep the Rich upgrade on `uplock/upgrade`. Here is the report from that example with a simulated httpx failure.
+The demo test deliberately requires httpx 0.27.2. Uplock restores that version and keeps Rich 15.0.0 on `uplock/upgrade`. Running the same example with `--save result.json` produces this report.
 
 ```json
 {
-  "succeeded": {"rich>=13": "rich>=14.1.0"},
-  "failed": {"httpx>=0.27": "httpx>=0.28.1"}
+  "succeeded": {"rich==13.9.4": "rich==15.0.0"},
+  "failed": {"httpx==0.27.2": "httpx==0.29.0"}
 }
 ```
 
