@@ -15,7 +15,7 @@ Suppose Rich passes and the next upgrade breaks a test. You keep the Rich upgrad
 }
 ```
 
-Only the two dependency files are restored. Changes made by tests elsewhere in the working tree or environment can persist. Review the diff before merging.
+Uplock restores only `pyproject.toml` and `uv.lock`. If your tests create or change other files, those changes stay. Review the diff before merging.
 
 ## Quickstart from source
 
