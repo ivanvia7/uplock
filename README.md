@@ -6,7 +6,9 @@ Upgrade a uv project one dependency at a time. Uplock runs pytest before it star
 
 ![Uplock keeps the Rich upgrade and restores httpx after a deliberately failing test.](docs/uplock-demo.gif)
 
-The CLI can open a pull request from a trusted local project. The GitHub Action only produces a report. Publishing dependency changes from that report is paused.
+The CLI can open a pull request from a trusted local project. See [the pull request Uplock opened for its own dependencies](https://github.com/ivanvia7/uplock/pull/1).
+
+The GitHub Action only produces a report. Publishing dependency changes from that report is paused.
 
 ## What happens when one upgrade fails?
 
