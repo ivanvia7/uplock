@@ -22,7 +22,9 @@ class ResultError(Exception):
 
 def save_result(path: Path, result: Result) -> None:
     """Write the result as JSON."""
-    path.write_text(result.model_dump_json(indent=2))
+    # Tests may create the destination after the CLI checks it.
+    with path.open("x", encoding="utf-8") as report:
+        report.write(result.model_dump_json(indent=2))
 
 
 def check_requirement(requirement: str) -> Requirement:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 from anthropic import Anthropic
-from packaging.requirements import Requirement
+from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import SecretStr, ValidationError
 from tomlkit.exceptions import TOMLKitError
 
@@ -19,6 +19,7 @@ from uplock.pypi import PyPIClient
 from uplock.pyproject import apply_upgrades, has_custom_index, has_workspace, plan_file
 from uplock.repo import (
     BRANCH,
+    FILES,
     BaselineError,
     BranchError,
     DirtyFilesError,
@@ -208,13 +209,24 @@ def publish_saved(path: Path) -> int:
     return ExitCode.USAGE_ERROR
 
 
+def write_report(path: Path, result: Result) -> ExitCode:
+    try:
+        save_result(path, result)
+    except OSError as error:
+        sys.stderr.write(f"uplock: cannot save report: {error}\n")
+        return ExitCode.USAGE_ERROR
+    return ExitCode.OK
+
+
 def main(argv: list[str] | None = None) -> int:
     """Console entry point; its return value becomes the process exit code"""
     parser = argparse.ArgumentParser(prog="uplock")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="print the upgrades, change nothing")
     modes.add_argument("--pr", action="store_true", help="open or update a pull request")
-    modes.add_argument("--save", type=Path, metavar="FILE", help="test, then save the result")
+    modes.add_argument(
+        "--save", type=Path, metavar="FILE", help="test, then save the result to a new file"
+    )
     modes.add_argument(
         "--publish", type=Path, metavar="FILE", help="validate a saved result (publishing paused)"
     )
@@ -233,6 +245,23 @@ def main(argv: list[str] | None = None) -> int:
     for variable in UV_SOURCE_OVERRIDES:
         if os.environ.get(variable):
             sys.stderr.write(f"uplock: cannot verify package sources while {variable} is set\n")
+            return ExitCode.USAGE_ERROR
+
+    if args.save:
+        try:
+            if (
+                args.save.name in FILES
+                or args.save.exists()
+                or args.save.is_symlink()
+                or not args.save.parent.is_dir()
+            ):
+                sys.stderr.write(
+                    "uplock: --save requires a new report file in an existing directory, "
+                    "separate from pyproject.toml and uv.lock\n"
+                )
+                return ExitCode.USAGE_ERROR
+        except OSError as error:
+            sys.stderr.write(f"uplock: cannot check report path: {error}\n")
             return ExitCode.USAGE_ERROR
 
     if args.publish:
@@ -278,6 +307,9 @@ def main(argv: list[str] | None = None) -> int:
             upgrades = plan_file(text, PyPIClient(client), notes)
             for note in notes:
                 sys.stderr.write(f"uplock: {note}\n")
+    except InvalidRequirement:
+        sys.stderr.write("uplock: invalid dependency requirement in pyproject.toml\n")
+        return ExitCode.USAGE_ERROR
     except httpx.HTTPError as error:
         sys.stderr.write(f"uplock: cannot reach PyPI: {error}\n")
         return ExitCode.NETWORK_ERROR
@@ -291,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write("\nWhat changed:\n" + changelogs + "\n")
 
     if args.save and not upgrades:
-        save_result(args.save, Result(succeeded={}, failed={}))
+        return write_report(args.save, Result(succeeded={}, failed={}))
 
     if args.dry_run or not upgrades:
         return ExitCode.OK
@@ -323,8 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     result = Result(succeeded=succeeded, failed=failed)
 
     if args.save:
-        save_result(args.save, result)
-        return ExitCode.OK
+        return write_report(args.save, result)
 
     if args.pr and succeeded:
         exit_code = open_pull_request(runner, settings, result, changelogs)

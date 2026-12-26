@@ -497,3 +497,60 @@ def test_bad_manifest_exits_cleanly(
         (tmp_path / "pyproject.toml").write_bytes(data)
     assert main(["--dry-run"]) == ExitCode.USAGE_ERROR
     assert "pyproject.toml" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("filename", ["pyproject.toml", "uv.lock", "result.json", "link.json"])
+def test_save_protects_files_before_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, index_calls: list[str], filename: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    project = '[project]\ndependencies = ["httpx>=0.27"]\n'
+    Path("pyproject.toml").write_text(project)
+    Path("result.json").write_text("previous report")
+    Path("link.json").symlink_to("missing")
+
+    assert main(["--save", filename]) == ExitCode.USAGE_ERROR
+    assert index_calls == []
+    assert Path("pyproject.toml").read_text() == project
+    assert Path("result.json").read_text() == "previous report"
+    assert not Path("missing").exists()
+    assert not Path("uv.lock").exists()
+
+
+def test_save_refuses_manifest_even_without_upgrades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("pyproject.toml").write_text(LOCAL_ONLY)
+    assert main(["--save", "pyproject.toml"]) == ExitCode.USAGE_ERROR
+    assert Path("pyproject.toml").read_text() == LOCAL_ONLY
+
+
+def test_invalid_requirement_stops_before_lookup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    index_calls: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("pyproject.toml").write_text('[project]\ndependencies = ["httpx>=0.27", "rich>="]\n')
+    assert main(["--dry-run"]) == ExitCode.USAGE_ERROR
+    assert index_calls == []
+    assert "invalid dependency" in capsys.readouterr().err
+
+
+def test_report_created_after_preflight_is_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("pyproject.toml").write_text('[project]\ndependencies = ["httpx>=0.28.1"]\n')
+
+    class ReportCreator(FixedClient):
+        def latest(self, name: str) -> str:
+            Path("result.json").write_text("keep this")
+            return super().latest(name)
+
+    monkeypatch.setattr("uplock.PyPIClient", ReportCreator)
+    assert main(["--save", "result.json"]) == ExitCode.USAGE_ERROR
+    assert Path("result.json").read_text() == "keep this"
+    assert "cannot save report" in capsys.readouterr().err

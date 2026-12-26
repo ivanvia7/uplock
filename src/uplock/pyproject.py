@@ -53,11 +53,12 @@ def plan_upgrades(
     """Map each specifier that would change to its upgraded form."""
     upgrades: dict[str, str] = {}
 
-    for specifier in specifiers:
+    # Validate the entire manifest before sharing any names with PyPI.
+    requirements = [Requirement(specifier) for specifier in specifiers]
+    for specifier, requirement in zip(specifiers, requirements, strict=True):
         if not can_upgrade(specifier, sourced):
             continue
 
-        requirement = Requirement(specifier)
         if any(
             rule.operator == "===" or (rule.operator == "==" and rule.version.endswith(".*"))
             for rule in requirement.specifier

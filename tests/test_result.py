@@ -66,3 +66,11 @@ def test_changed_file_is_refused(tmp_path: Path, text: str) -> None:
 
     with pytest.raises(ResultError):
         load_result(path)
+
+
+def test_save_does_not_replace_a_file_created_during_tests(tmp_path: Path) -> None:
+    path = tmp_path / "report.json"
+    path.write_text("created during tests")
+    with pytest.raises(FileExistsError):
+        save_result(path, Result(succeeded={}, failed={}))
+    assert path.read_text() == "created during tests"
