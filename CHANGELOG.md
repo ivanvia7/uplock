@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-26)
 
 - Require a new file for `--save` so existing files cannot be overwritten.
 - Reject malformed dependency requirements before contacting PyPI and exit with code 2.

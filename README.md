@@ -4,7 +4,7 @@
 
 Upgrade a uv project one dependency at a time. Uplock runs pytest before it starts and after each change. If a lock or test fails, it restores the last passing `pyproject.toml` and `uv.lock`, then tries the next upgrade.
 
-**Status** · Pre-release. The CLI works locally. The GitHub Action produces a report. Automated publishing is paused.
+The CLI can open a pull request from a trusted local project. The GitHub Action only produces a report. Publishing dependency changes from that report is paused.
 
 ## What happens when one upgrade fails?
 
@@ -18,6 +18,17 @@ Suppose Rich passes and the next upgrade breaks a test. You keep the Rich upgrad
 ```
 
 Uplock restores only `pyproject.toml` and `uv.lock`. If your tests create or change other files, those changes stay. Review the diff before merging.
+
+## Install the CLI
+
+Use Python 3.11 or later with Git and [uv](https://docs.astral.sh/uv/) on your PATH. In a virtual environment, run:
+
+```sh
+python -m pip install uplock
+uplock --help
+```
+
+From a trusted uv project with public dependencies, run `uplock --dry-run` to preview changes. The preview sends dependency names to PyPI.
 
 ## Quickstart from source
 
@@ -168,6 +179,6 @@ uv run --locked pytest -m integration --no-cov
 
 ## Feedback and contributions
 
-Tried the preview? Tell us which upgrade you expected and what you saw. See [Contributing](CONTRIBUTING.md) for reproduction steps and [Security](SECURITY.md) for sensitive reports.
+Tried the preview? Tell us which upgrade you expected and what you saw. See [Contributing](https://github.com/ivanvia7/uplock/blob/main/CONTRIBUTING.md) for reproduction steps and [Security](https://github.com/ivanvia7/uplock/blob/main/SECURITY.md) for sensitive reports.
 
-[Changelog](CHANGELOG.md) · [MIT license](LICENSE)
+[Changelog](https://github.com/ivanvia7/uplock/blob/main/CHANGELOG.md) · [MIT license](https://github.com/ivanvia7/uplock/blob/main/LICENSE)
